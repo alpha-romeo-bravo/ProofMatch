@@ -140,13 +140,19 @@ async def test_created_run_executes_to_completed_degraded(stack: Stack) -> None:
     ranked = next(event for event in events if event["type"] == "offers.ranked")
     assert [offer["rank"] for offer in ranked["data"]["offers"]] == [1, 2, 3]
     assert all(offer["sponsored"] is False for offer in ranked["data"]["offers"])
-    async with stack.engine.connect() as connection:
-        lease = (
-            await connection.execute(
-                text("SELECT lease_owner FROM runs WHERE id = :id"), {"id": uuid.UUID(run_id)}
-            )
-        ).scalar_one()
-    assert lease is None
+    # The lease is released just after the final state is written, so wait briefly.
+    async with asyncio.timeout(3.0):
+        while True:
+            async with stack.engine.connect() as connection:
+                lease = (
+                    await connection.execute(
+                        text("SELECT lease_owner FROM runs WHERE id = :id"),
+                        {"id": uuid.UUID(run_id)},
+                    )
+                ).scalar_one()
+            if lease is None:
+                break
+            await asyncio.sleep(0.01)
 
 
 async def test_idempotent_replay_does_not_run_the_pipeline_twice(stack: Stack) -> None:
