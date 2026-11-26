@@ -1,0 +1,36 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Evals
+evals/reports/*
+!evals/reports/latest.*
+evals/.cache/
+
+# Misc
+*.log
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json

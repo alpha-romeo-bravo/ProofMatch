@@ -1,0 +1,9 @@
+# Secret scanning rules: defaults plus key formats the defaults miss.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "google-api-key-aq"
+description = "Google API key (AQ. format)"
+regex = '''\bAQ\.[A-Za-z0-9_-]{40,}'''
+keywords = ["AQ."]
