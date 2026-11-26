@@ -6,11 +6,13 @@ Adapters implement these. Nothing here knows about SQL, HTTP or any SDK.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from proofmatch.domain.catalog import ProductRules
+from proofmatch.domain.intent import Intent
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
@@ -22,7 +24,13 @@ __all__ = [
     "IdempotencyConflict",
     "MatchPipeline",
     "NewEvent",
+    "PartnerFailed",
+    "PartnerFailureReason",
+    "PartnerGateway",
     "PartnerInfo",
+    "PartnerQuoted",
+    "PartnerResult",
+    "PartnerTerms",
     "RunContext",
     "RunExecutor",
     "RunNotFound",
@@ -173,6 +181,72 @@ class CatalogRepository(Protocol):
 
     async def catalog_version(self) -> str:
         """A short fingerprint of the current catalog content, 12 hex characters."""
+        ...
+
+
+PartnerFailureReason = Literal["timeout", "unavailable", "malformed_response", "circuit_open"]
+
+
+@dataclass(frozen=True, slots=True)
+class PartnerTerms:
+    """Validated terms a partner quoted for one requested product version.
+
+    A declined product has ``None`` for the rate, the fee and the term. Money amounts are never
+    part of a partner answer; they are computed from these terms.
+    """
+
+    product_key: str
+    version: int
+    decision: Literal["quoted", "declined"]
+    interest_rate: Decimal | None
+    fee_pct: Decimal | None
+    term_months: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PartnerQuoted:
+    """The partner answered and every term passed validation."""
+
+    terms: list[PartnerTerms]
+    latency_ms: int
+    attempts: int
+
+
+@dataclass(frozen=True, slots=True)
+class PartnerFailed:
+    """No usable answer. ``attempts`` is 0 when no request was sent."""
+
+    reason: PartnerFailureReason
+    latency_ms: int
+    attempts: int
+
+
+PartnerResult = PartnerQuoted | PartnerFailed
+
+
+class PartnerGateway(Protocol):
+    """Asks a partner for terms on specific product versions.
+
+    Partner answers are untrusted: an answer that breaks the contract in any way is rejected
+    whole (``malformed_response``) and nothing from it is returned.
+    """
+
+    async def request_quotes(
+        self,
+        partner_key: str,
+        products: Sequence[ProductRules],
+        intent: Intent,
+        *,
+        request_id: str,
+        deadline: float,
+    ) -> PartnerResult:
+        """Quote ``products`` (all of one partner) for ``intent``.
+
+        ``deadline`` is the time in seconds the whole call may take, counted from now,
+        including time spent waiting for a free slot and any retry. Never raises for partner
+        faults; raises ``ValueError`` for a malformed call (no products, products of another
+        partner, the same product twice).
+        """
         ...
 
 
