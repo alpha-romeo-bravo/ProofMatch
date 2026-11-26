@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,10 @@ def test_import_contracts_hold() -> None:
         ],
         cwd=BACKEND_DIR,
         capture_output=True,
-        text=True,
+        # The checker prints non-ASCII symbols; do not depend on the console code page.
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         check=False,
     )
