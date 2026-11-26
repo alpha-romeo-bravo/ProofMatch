@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     fake_latency_scale: float = Field(default=1.0, ge=0)
     #: Names this process as the owner of the run leases it takes.
     instance_id: str = Field(default_factory=lambda: f"api-{uuid4().hex[:12]}", min_length=1)
+    #: Seconds an idle event stream waits before sending a keep-alive comment.
+    heartbeat_s: float = Field(default=15.0, gt=0)
 
 
 @lru_cache

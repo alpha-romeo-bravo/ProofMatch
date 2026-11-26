@@ -145,3 +145,14 @@ def test_instance_id_is_generated_and_differs_between_instances(
 
 def test_instance_id_can_be_set(make_settings: SettingsFactory) -> None:
     assert make_settings(instance_id="api-1").instance_id == "api-1"
+
+
+def test_heartbeat_defaults_to_fifteen_seconds(make_settings: SettingsFactory) -> None:
+    assert make_settings().heartbeat_s == 15.0
+
+
+def test_heartbeat_must_be_positive(make_settings: SettingsFactory) -> None:
+    assert make_settings(heartbeat_s=0.1).heartbeat_s == 0.1
+    for value in (0, -1):
+        with pytest.raises(ValidationError):
+            make_settings(heartbeat_s=value)
