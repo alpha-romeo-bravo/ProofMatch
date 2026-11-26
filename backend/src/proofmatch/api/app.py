@@ -5,7 +5,10 @@ from collections.abc import Sequence
 from fastapi import FastAPI
 from starlette.types import Lifespan
 
+from proofmatch import __version__
+from proofmatch.api.errors import install_error_handlers
 from proofmatch.api.health import build_health_router
+from proofmatch.api.middleware import RequestIdMiddleware, UnhandledErrorMiddleware
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.config.settings import Settings
 
@@ -16,14 +19,19 @@ def create_app(
     *,
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
+    """Build the API. Logging is configured by the caller (see ``main``)."""
     app = FastAPI(
         title="ProofMatch API",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
         # Interactive docs are for local work only.
         docs_url=None if settings.env == "prod" else "/docs",
         redoc_url=None,
     )
     app.state.settings = settings
+    install_error_handlers(app)
+    # The last middleware added is the outermost: ids first, then the error boundary.
+    app.add_middleware(UnhandledErrorMiddleware)
+    app.add_middleware(RequestIdMiddleware)
     app.include_router(build_health_router(probes))
     return app

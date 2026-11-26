@@ -10,8 +10,10 @@ from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.api.app import create_app
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.config.settings import get_settings
+from proofmatch.observability.logging import configure_logging
 
 _settings = get_settings()
+configure_logging(_settings, service="api")
 _engine = create_engine(_settings)
 _redis = create_redis(_settings)
 

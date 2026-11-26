@@ -52,3 +52,6 @@ python_version = "3.13"
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
 packages = ["proofmatch", "partner_sim"]
+
+[tool.ruff.format]
+line-ending = "lf"

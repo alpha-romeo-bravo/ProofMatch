@@ -1,11 +1,16 @@
 """Shared test fixtures."""
 
+import io
+import json
+import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+import structlog
 
 from proofmatch.config.settings import Settings
+from proofmatch.observability.logging import configure_logging
 
 _SETTINGS_ENV_VARS = (
     "PROOFMATCH_ENV",
@@ -50,3 +55,35 @@ def make_settings() -> Callable[..., Settings]:
         return Settings(_env_file=None, **values)
 
     return build
+
+
+class LogCapture:
+    """Parsed view of what the configured JSON logger wrote."""
+
+    def __init__(self, stream: io.StringIO) -> None:
+        self._stream = stream
+
+    @property
+    def text(self) -> str:
+        return self._stream.getvalue()
+
+    @property
+    def records(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.text.splitlines() if line.strip()]
+
+
+@pytest.fixture
+def log_capture(make_settings: Callable[..., Settings]) -> Iterator[LogCapture]:
+    """Route application logs to a buffer as JSON, then restore global logging."""
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    configure_logging(make_settings(log_format="json"), stream=stream)
+    try:
+        yield LogCapture(stream)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        structlog.reset_defaults()
+        structlog.contextvars.clear_contextvars()
