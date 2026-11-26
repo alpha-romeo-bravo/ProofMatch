@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+/* Design tokens, light theme. Components use these through the @theme mapping below. */
+:root {
+  --bg: #f7f5f0;
+  --surface: #ffffff;
+  --ink: #171a17;
+  --muted: #545c55;
+  --line: #e3e0d8;
+  --control: #7c847d;
+  --proof: #0f6b4f;
+  --on-proof: #ffffff;
+  --proof-tint: #e3f1ea;
+  --mark: #f6e27a;
+  --caution: #8a5100;
+  --caution-tint: #fbefd9;
+  --danger: #a3342b;
+  --danger-tint: #fbe9e6;
+
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+  --duration-slow: 360ms;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-control: var(--control);
+  --color-proof: var(--proof);
+  --color-on-proof: var(--on-proof);
+  --color-proof-tint: var(--proof-tint);
+  --color-mark: var(--mark);
+  --color-caution: var(--caution);
+  --color-caution-tint: var(--caution-tint);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+
+  --font-display: var(--font-newsreader);
+  --font-sans: var(--font-hanken-grotesk);
+  --font-mono: var(--font-plex-mono);
+
+  --radius-control: 8px;
+  --radius-card: 14px;
+  --radius-sheet: 20px;
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --text-xs: 13px;
+  --text-sm: 15px;
+  --text-base: 17px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 32px;
+  --text-4xl: 44px;
+
+  --leading-body: 1.5;
+  --leading-display: 1.15;
+}
+
+html {
+  background: var(--bg);
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
