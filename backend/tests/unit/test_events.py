@@ -1,0 +1,247 @@
+import json
+import uuid
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, get_args
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from proofmatch.application.events import (
+    SCHEMA_VERSION,
+    IntentChip,
+    IntentParsedData,
+    IntentParsedEvent,
+    OffersRankedData,
+    OffersRankedEvent,
+    OfferSummary,
+    PartnerFailedData,
+    PartnerFailedEvent,
+    PartnerRespondedData,
+    PartnerRespondedEvent,
+    RunCompletedData,
+    RunCompletedEvent,
+    RunEvent,
+    RunFailedData,
+    RunFailedEvent,
+    RunStatusData,
+    RunStatusEvent,
+)
+from proofmatch.domain.run_state import RunStatus
+
+RUN_ID = uuid.UUID("0190f3a2-7b1c-7a55-8f3e-2d4c5b6a7e88")
+AT = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+ADAPTER: TypeAdapter[Any] = TypeAdapter(RunEvent)
+
+
+def _offer(**overrides: Any) -> OfferSummary:
+    values: dict[str, Any] = {
+        "quote_id": "q_1",
+        "rank": 1,
+        "partner_display_name": "Demo lender A",
+        "monthly_payment_cents": 33214,
+        "total_cost_cents": 1195704,
+        "net_received_cents": 780000,
+        "apr": Decimal("15.605"),
+        "term_months": 36,
+        "match_status": "likely",
+        "sponsored": False,
+    }
+    values.update(overrides)
+    return OfferSummary(**values)
+
+
+def _envelope(seq: int = 1) -> dict[str, Any]:
+    return {"seq": seq, "run_id": RUN_ID, "at": AT}
+
+
+ALL_EVENTS: list[Any] = [
+    RunStatusEvent(**_envelope(), type="run.status", data=RunStatusData(status=RunStatus.PARSING)),
+    IntentParsedEvent(
+        **_envelope(2),
+        type="intent.parsed",
+        data=IntentParsedData(fields=[IntentChip(field="amount", label="Amount", value="$8,000")]),
+    ),
+    PartnerRespondedEvent(
+        **_envelope(3),
+        type="partner.responded",
+        data=PartnerRespondedData(
+            partner_key="demo_a", display_name="Demo lender A", latency_ms=150
+        ),
+    ),
+    PartnerFailedEvent(
+        **_envelope(4),
+        type="partner.failed",
+        data=PartnerFailedData(
+            partner_key="demo_f", display_name="Demo lender F", reason_code="timeout"
+        ),
+    ),
+    OffersRankedEvent(
+        **_envelope(5), type="offers.ranked", data=OffersRankedData(offers=[_offer()])
+    ),
+    RunCompletedEvent(
+        **_envelope(6),
+        type="run.completed",
+        data=RunCompletedData(
+            status=RunStatus.COMPLETED_DEGRADED, degraded_reasons=["partner_unavailable"]
+        ),
+    ),
+    RunFailedEvent(
+        **_envelope(7),
+        type="run.failed",
+        data=RunFailedData(code="internal_error", retryable=True),
+    ),
+]
+
+
+def test_schema_version_is_one() -> None:
+    assert SCHEMA_VERSION == 1
+
+
+@pytest.mark.parametrize("event", ALL_EVENTS, ids=lambda e: str(e.type))
+def test_event_round_trip(event: Any) -> None:
+    dumped_json = ADAPTER.dump_json(event)
+    assert ADAPTER.validate_json(dumped_json) == event
+    dumped_python = ADAPTER.dump_python(event, mode="json")
+    assert ADAPTER.validate_python(dumped_python) == event
+
+
+def test_envelope_has_exactly_the_documented_keys() -> None:
+    body = json.loads(ADAPTER.dump_json(ALL_EVENTS[0]))
+    assert set(body) == {"seq", "type", "run_id", "at", "data"}
+    assert body["at"] == "2026-11-27T09:30:00Z"
+    assert body["run_id"] == str(RUN_ID)
+
+
+def test_every_variant_is_covered() -> None:
+    variants = get_args(get_args(RunEvent)[0])
+    assert {type(e) for e in ALL_EVENTS} == set(variants)
+
+
+def test_unknown_type_is_rejected() -> None:
+    body = json.loads(ADAPTER.dump_json(ALL_EVENTS[0]))
+    body["type"] = "heartbeat"
+    with pytest.raises(ValidationError):
+        ADAPTER.validate_python(body)
+
+
+def test_extra_fields_are_rejected() -> None:
+    body = json.loads(ADAPTER.dump_json(ALL_EVENTS[0]))
+    body["data"]["unexpected"] = "x"
+    with pytest.raises(ValidationError):
+        ADAPTER.validate_python(body)
+
+
+def test_apr_serialised_as_string() -> None:
+    offer = _offer(apr=Decimal("15.605"))
+    assert offer.model_dump(mode="json")["apr"] == "15.605"
+    assert json.loads(offer.model_dump_json())["apr"] == "15.605"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("1E+2"), "100"),
+        (Decimal("15.50"), "15.50"),
+        (Decimal("0.000001"), "0.000001"),
+        (Decimal("-0.5"), "-0.5"),
+    ],
+)
+def test_apr_has_no_exponent(value: Decimal, expected: str) -> None:
+    assert _offer(apr=value).model_dump(mode="json")["apr"] == expected
+
+
+def test_apr_accepts_string_and_decimal() -> None:
+    assert _offer(apr="15.605").apr == Decimal("15.605")
+    assert _offer(apr=Decimal("15.605")).apr == Decimal("15.605")
+
+
+@pytest.mark.parametrize("bad", [15.605, 15, True, "abc", "1e3", " 15.6", "NaN", "Infinity", None])
+def test_apr_rejects_floats_ints_and_malformed_text(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        _offer(apr=bad)
+
+
+def test_apr_rejects_non_finite_decimal() -> None:
+    with pytest.raises(ValidationError):
+        _offer(apr=Decimal("NaN"))
+
+
+@pytest.mark.parametrize(
+    "field", ["monthly_payment_cents", "total_cost_cents", "net_received_cents"]
+)
+@pytest.mark.parametrize("bad", [332.14, 332.0, True, "332", -1])
+def test_money_rejects_float_bool_text_and_negative(field: str, bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        _offer(**{field: bad})
+
+
+def test_money_rejects_float_in_json_too() -> None:
+    body = json.loads(ADAPTER.dump_json(ALL_EVENTS[4]))
+    body["data"]["offers"][0]["monthly_payment_cents"] = 332.14
+    with pytest.raises(ValidationError):
+        ADAPTER.validate_json(json.dumps(body))
+
+
+def test_match_status_never_approved() -> None:
+    with pytest.raises(ValidationError):
+        _offer(match_status="approved")
+    assert _offer(match_status="possible").match_status == "possible"
+
+
+def test_naive_datetime_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        RunStatusEvent(
+            seq=1,
+            type="run.status",
+            run_id=RUN_ID,
+            at=datetime(2026, 11, 27, 9, 30),
+            data=RunStatusData(status=RunStatus.PARSING),
+        )
+
+
+def test_other_offsets_are_normalised_to_utc() -> None:
+    plus_two = timezone(timedelta(hours=2))
+    event = RunStatusEvent(
+        seq=1,
+        type="run.status",
+        run_id=RUN_ID,
+        at=datetime(2026, 11, 27, 11, 30, tzinfo=plus_two),
+        data=RunStatusData(status=RunStatus.PARSING),
+    )
+    assert event.at.utcoffset() == timedelta(0)
+    assert json.loads(event.model_dump_json())["at"] == "2026-11-27T09:30:00Z"
+
+
+def test_run_id_must_be_a_uuid() -> None:
+    with pytest.raises(ValidationError):
+        RunStatusEvent(
+            seq=1,
+            type="run.status",
+            run_id="not-a-uuid",
+            at=AT,
+            data=RunStatusData(status=RunStatus.PARSING),
+        )
+
+
+@pytest.mark.parametrize("seq", [0, -1, 1.5, True])
+def test_seq_must_be_a_positive_integer(seq: Any) -> None:
+    with pytest.raises(ValidationError):
+        RunStatusEvent(
+            seq=seq,
+            type="run.status",
+            run_id=RUN_ID,
+            at=AT,
+            data=RunStatusData(status=RunStatus.PARSING),
+        )
+
+
+def test_completed_status_must_be_a_completed_state() -> None:
+    with pytest.raises(ValidationError):
+        RunCompletedData(status=RunStatus.FAILED, degraded_reasons=[])
+    assert RunCompletedData(status=RunStatus.COMPLETED, degraded_reasons=[]).degraded_reasons == []
+
+
+def test_models_are_immutable() -> None:
+    with pytest.raises(ValidationError):
+        _offer().rank = 2  # type: ignore[misc]

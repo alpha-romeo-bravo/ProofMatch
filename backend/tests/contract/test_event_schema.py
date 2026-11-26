@@ -1,0 +1,71 @@
+from collections.abc import Callable
+from typing import Any, get_args
+
+from proofmatch.api.app import create_app
+from proofmatch.application.events import RunEvent
+from proofmatch.config.settings import Settings
+
+
+def _schemas(make_settings: Callable[..., Settings]) -> dict[str, Any]:
+    components: dict[str, Any] = create_app(make_settings(), []).openapi()["components"]
+    return dict(components["schemas"])
+
+
+def test_openapi_contains_run_event_components(make_settings: Callable[..., Settings]) -> None:
+    schemas = _schemas(make_settings)
+    variants = get_args(get_args(RunEvent)[0])
+    assert variants
+    for variant in variants:
+        assert variant.__name__ in schemas
+    for name in ("RunEvent", "OfferSummary", "IntentChip", "RunStatusData", "RunFailedData"):
+        assert name in schemas
+
+
+def test_run_event_is_a_discriminated_union_of_component_refs(
+    make_settings: Callable[..., Settings],
+) -> None:
+    run_event = _schemas(make_settings)["RunEvent"]
+    variants = get_args(get_args(RunEvent)[0])
+    refs = {item["$ref"] for item in run_event["oneOf"]}
+    assert refs == {f"#/components/schemas/{v.__name__}" for v in variants}
+    assert run_event["discriminator"]["propertyName"] == "type"
+    assert set(run_event["discriminator"]["mapping"]) == {
+        "run.status",
+        "intent.parsed",
+        "partner.responded",
+        "partner.failed",
+        "offers.ranked",
+        "run.completed",
+        "run.failed",
+    }
+
+
+def test_apr_is_a_string_and_money_is_integer_in_the_schema(
+    make_settings: Callable[..., Settings],
+) -> None:
+    props = _schemas(make_settings)["OfferSummary"]["properties"]
+    assert props["apr"]["type"] == "string"
+    for name in ("monthly_payment_cents", "total_cost_cents", "net_received_cents"):
+        assert props[name]["type"] == "integer"
+    assert props["match_status"]["enum"] == ["likely", "possible"]
+
+
+def test_no_dangling_refs(make_settings: Callable[..., Settings]) -> None:
+    schemas = _schemas(make_settings)
+
+    def refs(node: Any) -> set[str]:
+        found: set[str] = set()
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                found.add(ref)
+            for value in node.values():
+                found |= refs(value)
+        elif isinstance(node, list):
+            for value in node:
+                found |= refs(value)
+        return found
+
+    for ref in refs(schemas):
+        assert ref.startswith("#/components/schemas/")
+        assert ref.removeprefix("#/components/schemas/") in schemas
