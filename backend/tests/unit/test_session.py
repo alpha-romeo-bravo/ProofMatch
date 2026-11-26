@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import hmac
 import uuid
 from collections.abc import Callable
 from http.cookies import SimpleCookie
@@ -197,3 +199,21 @@ def test_signature_depends_on_the_secret() -> None:
     session_id = SessionId(uuid.uuid4())
     assert sign_session(VALID_SECRET, session_id) != sign_session(OTHER_SECRET, session_id)
     assert sign_session(VALID_SECRET, session_id) == sign_session(VALID_SECRET, session_id)
+
+
+def test_signature_is_domain_separated() -> None:
+    session_id = SessionId(uuid.uuid4())
+    digest = hmac.new(
+        VALID_SECRET.encode(),
+        b"proofmatch:session:v1\x00" + str(session_id).encode(),
+        hashlib.sha256,
+    ).digest()
+    expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    assert sign_session(VALID_SECRET, session_id) == f"{session_id}.{expected}"
+
+
+def test_cookie_without_domain_prefix_is_rejected() -> None:
+    session_id = SessionId(uuid.uuid4())
+    bare = hmac.new(VALID_SECRET.encode(), str(session_id).encode(), hashlib.sha256).digest()
+    legacy = base64.urlsafe_b64encode(bare).rstrip(b"=").decode("ascii")
+    assert verify_session_cookie(VALID_SECRET, f"{session_id}.{legacy}") is None

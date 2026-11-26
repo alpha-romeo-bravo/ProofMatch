@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
+from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.api.app import create_app
 from proofmatch.application.readiness import NamedProbe
@@ -35,3 +36,4 @@ app = create_app(
     ],
     lifespan=_lifespan,
 )
+app.state.run_repository = SqlRunRepository(_engine)

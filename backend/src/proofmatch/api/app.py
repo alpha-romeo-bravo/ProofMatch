@@ -8,8 +8,13 @@ from starlette.types import Lifespan
 from proofmatch import __version__
 from proofmatch.api.errors import install_error_handlers
 from proofmatch.api.health import build_health_router
-from proofmatch.api.middleware import RequestIdMiddleware, UnhandledErrorMiddleware
+from proofmatch.api.middleware import (
+    BodySizeLimitMiddleware,
+    RequestIdMiddleware,
+    UnhandledErrorMiddleware,
+)
 from proofmatch.api.openapi import register_run_event_schemas
+from proofmatch.api.runs import build_runs_router
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.config.settings import Settings
 
@@ -31,9 +36,12 @@ def create_app(
     )
     app.state.settings = settings
     install_error_handlers(app)
-    # The last middleware added is the outermost: ids first, then the error boundary.
+    # The last middleware added is the outermost: ids first, then the error
+    # boundary, then the body limit closest to the routes.
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(RequestIdMiddleware)
     app.include_router(build_health_router(probes))
+    app.include_router(build_runs_router())
     register_run_event_schemas(app)
     return app

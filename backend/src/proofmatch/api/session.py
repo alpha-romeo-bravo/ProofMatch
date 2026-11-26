@@ -32,6 +32,8 @@ __all__ = [
 
 COOKIE_NAME = "pm_session"
 COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+# The session secret also keys other signatures; each use has its own prefix.
+_SIGNATURE_DOMAIN = b"proofmatch:session:v1\x00"
 
 SessionId = NewType("SessionId", uuid.UUID)
 
@@ -39,7 +41,9 @@ _log = structlog.get_logger(__name__)
 
 
 def _signature(secret: str, session_id: SessionId) -> str:
-    digest = hmac.new(secret.encode(), str(session_id).encode(), hashlib.sha256).digest()
+    digest = hmac.new(
+        secret.encode(), _SIGNATURE_DOMAIN + str(session_id).encode(), hashlib.sha256
+    ).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
