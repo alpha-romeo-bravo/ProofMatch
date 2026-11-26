@@ -87,6 +87,10 @@ services:
   partner-sim:
     <<: [*api-image, *api-env]
     command: ["uvicorn", "partner_sim.app:app", "--host", "0.0.0.0", "--port", "8100"]
+    # JSON object keyed by partner key, for example {"saltmarrow": {"latency_ms": 3000}}.
+    # Empty means every partner behaves normally.
+    environment:
+      PARTNER_SIM_FAULTS: ${PARTNER_SIM_FAULTS:-}
     ports:
       - "127.0.0.1:8100:8100"
     healthcheck:
