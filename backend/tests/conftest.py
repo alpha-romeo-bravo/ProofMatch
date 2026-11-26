@@ -1,0 +1,89 @@
+"""Shared test fixtures."""
+
+import io
+import json
+import logging
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+import structlog
+
+from proofmatch.config.settings import Settings
+from proofmatch.observability.logging import configure_logging
+
+_SETTINGS_ENV_VARS = (
+    "PROOFMATCH_ENV",
+    "PROOFMATCH_ENV_FILE",
+    "DATABASE_URL",
+    "REDIS_URL",
+    "PARTNER_SIM_URL",
+    "SESSION_SECRET",
+    "LOG_LEVEL",
+    "LOG_FORMAT",
+)
+
+VALID_SECRET = "s" * 32
+
+
+@pytest.fixture(scope="session")
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the developer's real environment out of every test."""
+    for name in _SETTINGS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    yield
+
+
+@pytest.fixture
+def make_settings() -> Callable[..., Settings]:
+    """Build Settings from explicit values only, never from a `.env` file."""
+
+    def build(**overrides: Any) -> Settings:
+        values: dict[str, Any] = {
+            "env": "test",
+            "database_url": "postgresql+asyncpg://user:pw@localhost:5432/test",
+            "redis_url": "redis://localhost:6379/0",
+            "partner_sim_url": "http://localhost:8100",
+            "session_secret": VALID_SECRET,
+        }
+        values.update(overrides)
+        return Settings(_env_file=None, **values)
+
+    return build
+
+
+class LogCapture:
+    """Parsed view of what the configured JSON logger wrote."""
+
+    def __init__(self, stream: io.StringIO) -> None:
+        self._stream = stream
+
+    @property
+    def text(self) -> str:
+        return self._stream.getvalue()
+
+    @property
+    def records(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.text.splitlines() if line.strip()]
+
+
+@pytest.fixture
+def log_capture(make_settings: Callable[..., Settings]) -> Iterator[LogCapture]:
+    """Route application logs to a buffer as JSON, then restore global logging."""
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    configure_logging(make_settings(log_format="json"), stream=stream)
+    try:
+        yield LogCapture(stream)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        structlog.reset_defaults()
+        structlog.contextvars.clear_contextvars()
