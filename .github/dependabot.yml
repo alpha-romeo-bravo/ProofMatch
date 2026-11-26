@@ -4,10 +4,29 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    ignore:
+      # The build backend tracks the uv version that writes the lockfile.
+      - dependency-name: uv-build
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    groups:
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
+      playwright:
+        patterns: ["@playwright/test", "@axe-core/playwright"]
+    ignore:
+      # typescript-eslint supports TypeScript below 6.1.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: eslint
+        update-types: ["version-update:semver-major"]
+      # Types follow the Node.js major in use.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -16,3 +35,11 @@ updates:
     directory: /infra
     schedule:
       interval: weekly
+    ignore:
+      # Python minor versions and Node.js majors are upgraded deliberately.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      # Matches the uv version that writes the lockfile.
+      - dependency-name: astral-sh/uv
