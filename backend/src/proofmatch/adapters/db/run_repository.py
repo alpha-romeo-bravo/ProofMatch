@@ -1,11 +1,11 @@
 """PostgreSQL implementation of the run repository (SQLAlchemy Core)."""
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, func, select, update
+from sqlalchemy import Row, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -21,6 +21,8 @@ from proofmatch.application.ports import (
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
+
+_TERMINAL_STATUSES = [status.value for status in RunStatus if is_terminal(status)]
 
 _SNAPSHOT_COLUMNS = (
     runs.c.id,
@@ -76,6 +78,38 @@ async def _insert_events(connection: AsyncConnection, events: Sequence[StoredEve
             for event in events
         ],
     )
+
+
+async def _lock_status(connection: AsyncConnection, run_id: UUID) -> RunStatus:
+    """Lock the run row and return its status.
+
+    The row lock serialises writers, so seq allocation cannot race.
+    """
+    locked = (
+        await connection.execute(select(runs.c.status).where(runs.c.id == run_id).with_for_update())
+    ).first()
+    if locked is None:
+        raise RunNotFound
+    return RunStatus(locked.status)
+
+
+async def _append(
+    connection: AsyncConnection, run_id: UUID, events: Sequence[NewEvent], now: datetime
+) -> list[StoredEvent]:
+    """Validate and insert ``events`` after the run's last ``seq``. The row must be locked."""
+    last_seq = (
+        await connection.execute(
+            select(func.coalesce(func.max(run_events.c.seq), 0)).where(
+                run_events.c.run_id == run_id
+            )
+        )
+    ).scalar_one()
+    stored = [
+        normalise_event(run_id, last_seq + offset, now, event)
+        for offset, event in enumerate(events, start=1)
+    ]
+    await _insert_events(connection, stored)
+    return stored
 
 
 class SqlRunRepository:
@@ -160,31 +194,11 @@ class SqlRunRepository:
     ) -> list[StoredEvent]:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
-            # The row lock serialises writers, so seq allocation cannot race.
-            locked = (
-                await connection.execute(
-                    select(runs.c.status).where(runs.c.id == run_id).with_for_update()
-                )
-            ).first()
-            if locked is None:
-                raise RunNotFound
-            actual = RunStatus(locked.status)
+            actual = await _lock_status(connection, run_id)
             if actual is not expected:
                 raise StaleStatus(expected, actual)
             transition(actual, target)
-
-            last_seq = (
-                await connection.execute(
-                    select(func.coalesce(func.max(run_events.c.seq), 0)).where(
-                        run_events.c.run_id == run_id
-                    )
-                )
-            ).scalar_one()
-            stored = [
-                normalise_event(run_id, last_seq + offset, now, event)
-                for offset, event in enumerate(events, start=1)
-            ]
-            await _insert_events(connection, stored)
+            stored = await _append(connection, run_id, events, now)
 
             changes: dict[str, Any] = {"status": target.value, "updated_at": now}
             if is_terminal(target):
@@ -196,6 +210,18 @@ class SqlRunRepository:
             await connection.execute(update(runs).where(runs.c.id == run_id).values(**changes))
         return stored
 
+    async def append_events(
+        self, run_id: UUID, expected: RunStatus, events: Sequence[NewEvent]
+    ) -> list[StoredEvent]:
+        now = datetime.now(UTC)
+        async with self._engine.begin() as connection:
+            actual = await _lock_status(connection, run_id)
+            if actual is not expected:
+                raise StaleStatus(expected, actual)
+            stored = await _append(connection, run_id, events, now)
+            await connection.execute(update(runs).where(runs.c.id == run_id).values(updated_at=now))
+        return stored
+
     async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
         async with self._engine.connect() as connection:
             rows = await connection.execute(
@@ -204,3 +230,56 @@ class SqlRunRepository:
                 .order_by(run_events.c.seq)
             )
             return [_stored(row) for row in rows]
+
+    async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
+        now = datetime.now(UTC)
+        async with self._engine.begin() as connection:
+            claimed = (
+                await connection.execute(
+                    update(runs)
+                    .where(
+                        runs.c.id == run_id,
+                        runs.c.status.not_in(_TERMINAL_STATUSES),
+                        or_(
+                            runs.c.lease_owner.is_(None),
+                            runs.c.lease_owner == owner,
+                            runs.c.lease_expires_at < now,
+                        ),
+                    )
+                    .values(lease_owner=owner, lease_expires_at=now + timedelta(seconds=ttl_s))
+                    .returning(runs.c.status)
+                )
+            ).first()
+            if claimed is not None:
+                return RunStatus(claimed.status)
+            exists = (
+                await connection.execute(select(runs.c.id).where(runs.c.id == run_id))
+            ).first()
+        if exists is None:
+            raise RunNotFound
+        return None
+
+    async def renew_lease(self, run_id: UUID, owner: str, ttl_s: float) -> bool:
+        expires = datetime.now(UTC) + timedelta(seconds=ttl_s)
+        async with self._engine.begin() as connection:
+            renewed = (
+                await connection.execute(
+                    update(runs)
+                    .where(
+                        runs.c.id == run_id,
+                        runs.c.lease_owner == owner,
+                        runs.c.status.not_in(_TERMINAL_STATUSES),
+                    )
+                    .values(lease_expires_at=expires)
+                    .returning(runs.c.id)
+                )
+            ).first()
+        return renewed is not None
+
+    async def release_lease(self, run_id: UUID, owner: str) -> None:
+        async with self._engine.begin() as connection:
+            await connection.execute(
+                update(runs)
+                .where(runs.c.id == run_id, runs.c.lease_owner == owner)
+                .values(lease_owner=None, lease_expires_at=None)
+            )

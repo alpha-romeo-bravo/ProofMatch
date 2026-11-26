@@ -6,15 +6,22 @@ Adapters implement these. Nothing here knows about SQL, HTTP or any SDK.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
+    "CancelReason",
+    "Clock",
     "CreateResult",
+    "EventBus",
     "IdempotencyConflict",
+    "MatchPipeline",
     "NewEvent",
+    "RunContext",
+    "RunExecutor",
     "RunNotFound",
     "RunRepository",
     "RunSnapshot",
@@ -116,3 +123,100 @@ class RunRepository(Protocol):
     async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
         """Events with ``seq`` greater than ``after_seq``, in order."""
         ...
+
+    async def append_events(
+        self, run_id: UUID, expected: RunStatus, events: Sequence[NewEvent]
+    ) -> list[StoredEvent]:
+        """Append ``events`` without changing the status, atomically.
+
+        Raises ``RunNotFound`` or ``StaleStatus`` when the status is not ``expected``.
+        """
+        ...
+
+    async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
+        """Claim the run for ``owner`` for ``ttl_s`` seconds.
+
+        Returns the run's status, or ``None`` when the run has finished or another
+        owner holds an unexpired lease. Raises ``RunNotFound``.
+        """
+        ...
+
+    async def renew_lease(self, run_id: UUID, owner: str, ttl_s: float) -> bool:
+        """Extend ``owner``'s lease. ``False`` when it no longer holds one."""
+        ...
+
+    async def release_lease(self, run_id: UUID, owner: str) -> None:
+        """Give up ``owner``'s lease. Does nothing if another owner holds it."""
+        ...
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...
+
+    async def sleep(self, seconds: float) -> None: ...
+
+
+class EventBus(Protocol):
+    """In-process wake-up for readers waiting on new events of a run.
+
+    The database is the source of truth: a wake-up only says "look again".
+    A reader takes ``cursor`` before it reads, then passes it as ``after`` to
+    ``wait``, so a publish that lands between the read and the wait is not lost.
+    """
+
+    def publish(self, run_id: UUID) -> None: ...
+
+    def cursor(self, run_id: UUID) -> int: ...
+
+    async def wait(self, run_id: UUID, timeout_s: float, *, after: int | None = None) -> bool:
+        """``True`` when woken (or already published since ``after``), ``False`` on timeout."""
+        ...
+
+
+class CancelReason(StrEnum):
+    """Why a running task is being cancelled; carried as the cancellation message."""
+
+    USER = "user"
+    SHUTDOWN = "shutdown"
+
+
+class RunExecutor(Protocol):
+    def submit(self, run_id: UUID) -> None:
+        """Start executing a run in the background."""
+        ...
+
+    async def cancel(self, run_id: UUID) -> bool:
+        """Cancel the run's task if it runs here. ``False`` when there is none."""
+        ...
+
+    async def shutdown(self, grace_s: float) -> None:
+        """Stop accepting runs, wait up to ``grace_s`` for tasks, then interrupt the rest."""
+        ...
+
+
+class RunContext(Protocol):
+    """What a pipeline may do to the run it is executing."""
+
+    @property
+    def run_id(self) -> UUID: ...
+
+    @property
+    def status(self) -> RunStatus: ...
+
+    async def advance(
+        self,
+        target: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        degraded_reasons: Sequence[str] = (),
+    ) -> None:
+        """Move to ``target`` and append ``events`` in one transaction, then wake readers."""
+        ...
+
+    async def append(self, events: Sequence[NewEvent]) -> None:
+        """Append ``events`` without changing the status, then wake readers."""
+        ...
+
+
+class MatchPipeline(Protocol):
+    async def run(self, ctx: RunContext) -> None: ...

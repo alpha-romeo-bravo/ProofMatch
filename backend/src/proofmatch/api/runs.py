@@ -10,18 +10,31 @@ from pydantic import BaseModel
 from proofmatch.api.errors import AppError, ProblemDetails
 from proofmatch.api.session import CurrentSession, session_hash
 from proofmatch.application.events import RunEvent
-from proofmatch.application.ports import IdempotencyConflict, RunNotFound, RunRepository
+from proofmatch.application.ports import (
+    EventBus,
+    IdempotencyConflict,
+    RunExecutor,
+    RunNotFound,
+    RunRepository,
+)
 from proofmatch.application.runs import (
     IdempotencyKeyInvalid,
     IdempotencyKeyMissing,
     InvalidMessage,
+    RunAlreadyFinished,
     RunService,
 )
 from proofmatch.config.settings import Settings
 from proofmatch.domain.run_state import RunStatus
 from proofmatch.observability.context import bind_run
 
-__all__ = ["CreateRunRequest", "CreateRunResponse", "RunSnapshotResponse", "build_runs_router"]
+__all__ = [
+    "CancelRunResponse",
+    "CreateRunRequest",
+    "CreateRunResponse",
+    "RunSnapshotResponse",
+    "build_runs_router",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -31,6 +44,10 @@ class CreateRunRequest(BaseModel):
 
 
 class CreateRunResponse(BaseModel):
+    run_id: UUID
+
+
+class CancelRunResponse(BaseModel):
     run_id: UUID
 
 
@@ -46,11 +63,24 @@ def get_run_repository(request: Request) -> RunRepository:
     return repository
 
 
+def get_run_executor(request: Request) -> RunExecutor:
+    executor: RunExecutor = request.app.state.run_executor
+    return executor
+
+
+def get_event_bus(request: Request) -> EventBus:
+    bus: EventBus = request.app.state.event_bus
+    return bus
+
+
 def get_run_service(
-    request: Request, repository: Annotated[RunRepository, Depends(get_run_repository)]
+    request: Request,
+    repository: Annotated[RunRepository, Depends(get_run_repository)],
+    executor: Annotated[RunExecutor, Depends(get_run_executor)],
+    bus: Annotated[EventBus, Depends(get_event_bus)],
 ) -> RunService:
     settings: Settings = request.app.state.settings
-    return RunService(repository, settings.session_secret.get_secret_value())
+    return RunService(repository, settings.session_secret.get_secret_value(), executor, bus)
 
 
 _Service = Annotated[RunService, Depends(get_run_service)]
@@ -58,6 +88,7 @@ _Service = Annotated[RunService, Depends(get_run_service)]
 _PROBLEMS: dict[int | str, dict[str, object]] = {
     400: {"model": ProblemDetails, "description": "Missing or malformed Idempotency-Key"},
     404: {"model": ProblemDetails, "description": "Run not found"},
+    409: {"model": ProblemDetails, "description": "Run already finished"},
     413: {"model": ProblemDetails, "description": "Request body too large"},
     422: {"model": ProblemDetails, "description": "Invalid message or reused Idempotency-Key"},
 }
@@ -133,5 +164,24 @@ def build_runs_router() -> APIRouter:
             events=detail.events,
             degraded_reasons=list(detail.run.degraded_reasons),
         )
+
+    @router.post(
+        "/runs/{run_id}/cancel",
+        status_code=202,
+        response_model=CancelRunResponse,
+        responses={404: _PROBLEMS[404], 409: _PROBLEMS[409]},
+    )
+    async def cancel_run(
+        run_id: UUID, session_id: CurrentSession, service: _Service
+    ) -> CancelRunResponse:
+        try:
+            await service.cancel(session_id, run_id)
+        except RunNotFound:
+            raise AppError("run_not_found", 404, "Run not found") from None
+        except RunAlreadyFinished:
+            raise AppError("run_already_finished", 409, "The run has already finished") from None
+        bind_run(run_id)
+        _log.info("run.cancel.accepted", session_hash=session_hash(session_id))
+        return CancelRunResponse(run_id=run_id)
 
     return router

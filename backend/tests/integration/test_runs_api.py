@@ -14,6 +14,7 @@ from proofmatch.api.app import create_app
 from proofmatch.api.session import COOKIE_NAME
 from proofmatch.config.settings import Settings
 from tests.conftest import LogCapture
+from tests.fakes import RecordingBus, RecordingExecutor
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -29,6 +30,8 @@ def app(
     # ``db_session`` empties every table after the test.
     application = create_app(make_settings(), [])
     application.state.run_repository = SqlRunRepository(migrated_engine)
+    application.state.run_executor = RecordingExecutor()
+    application.state.event_bus = RecordingBus()
     return application
 
 

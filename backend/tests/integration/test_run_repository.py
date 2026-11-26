@@ -345,6 +345,170 @@ async def test_concurrent_applies_in_sequence_leave_no_seq_gaps(
         assert [e.seq for e in await repository.events_after(run_id, 0)] == [1, 2]
 
 
+# --- append_events and leases ------------------------------------------------
+
+
+async def test_append_events_adds_events_without_changing_status(
+    repository: SqlRunRepository, session_id: uuid.UUID
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.apply(
+        run_id, RunStatus.RECEIVED, RunStatus.PARSING, [_status_event(RunStatus.PARSING)]
+    )
+    await repository.apply(
+        run_id, RunStatus.PARSING, RunStatus.QUOTING, [_status_event(RunStatus.QUOTING)]
+    )
+    stored = await repository.append_events(
+        run_id,
+        RunStatus.QUOTING,
+        [
+            NewEvent(
+                type="partner.responded",
+                data={"partner_key": "demo-a", "display_name": "Demo lender A", "latency_ms": 150},
+            ),
+            NewEvent(
+                type="partner.failed",
+                data={
+                    "partner_key": "demo-f",
+                    "display_name": "Demo lender F",
+                    "reason_code": "timeout",
+                },
+            ),
+        ],
+    )
+    assert [e.seq for e in stored] == [4, 5]
+    run = await repository.get_run(session_id, run_id)
+    assert run is not None
+    assert run.status is RunStatus.QUOTING
+    assert run.completed_at is None
+    assert [e.seq for e in await repository.events_after(run_id, 0)] == [1, 2, 3, 4, 5]
+
+
+async def test_append_events_raises_stale_status_when_status_moved(
+    repository: SqlRunRepository, session_id: uuid.UUID
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.apply(
+        run_id, RunStatus.RECEIVED, RunStatus.CANCELLED, [_status_event(RunStatus.CANCELLED)]
+    )
+    with pytest.raises(StaleStatus) as caught:
+        await repository.append_events(
+            run_id,
+            RunStatus.RECEIVED,
+            [_status_event(RunStatus.RECEIVED)],
+        )
+    assert caught.value.actual is RunStatus.CANCELLED
+    assert len(await repository.events_after(run_id, 0)) == 2
+
+
+async def test_append_events_unknown_run_and_contract_violation(
+    repository: SqlRunRepository, session_id: uuid.UUID
+) -> None:
+    with pytest.raises(RunNotFound):
+        await repository.append_events(uuid.uuid4(), RunStatus.RECEIVED, [])
+    run_id = await _new_run(repository, session_id)
+    with pytest.raises(ValidationError):
+        await repository.append_events(
+            run_id, RunStatus.RECEIVED, [NewEvent(type="run.status", data={"status": "x"})]
+        )
+    assert len(await repository.events_after(run_id, 0)) == 1
+
+
+async def test_append_events_keeps_seq_contiguous_under_concurrency(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await _warm_pool(migrated_engine)
+    await asyncio.gather(
+        *(
+            repository.append_events(
+                run_id, RunStatus.RECEIVED, [_status_event(RunStatus.RECEIVED)]
+            )
+            for _ in range(15)
+        )
+    )
+    assert [e.seq for e in await repository.events_after(run_id, 0)] == list(range(1, 17))
+
+
+async def _lease_of(engine: AsyncEngine, run_id: uuid.UUID) -> tuple[str | None, object]:
+    async with engine.connect() as connection:
+        row = (
+            await connection.execute(
+                text("SELECT lease_owner, lease_expires_at FROM runs WHERE id = :id"),
+                {"id": run_id},
+            )
+        ).one()
+    return row.lease_owner, row.lease_expires_at
+
+
+async def test_acquire_lease_sets_owner_and_expiry_and_returns_status(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    assert await repository.acquire_lease(run_id, "api-1", 30) is RunStatus.RECEIVED
+    owner, expires = await _lease_of(migrated_engine, run_id)
+    assert owner == "api-1"
+    assert expires is not None
+
+
+async def test_acquire_lease_refused_while_held_by_another_owner(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.acquire_lease(run_id, "api-1", 30)
+    assert await repository.acquire_lease(run_id, "api-2", 30) is None
+    assert (await _lease_of(migrated_engine, run_id))[0] == "api-1"
+    # The same owner may take it again.
+    assert await repository.acquire_lease(run_id, "api-1", 30) is RunStatus.RECEIVED
+
+
+async def test_acquire_lease_succeeds_when_the_old_lease_expired(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.acquire_lease(run_id, "api-1", 0.01)
+    await asyncio.sleep(0.05)
+    assert await repository.acquire_lease(run_id, "api-2", 30) is RunStatus.RECEIVED
+    assert (await _lease_of(migrated_engine, run_id))[0] == "api-2"
+
+
+async def test_acquire_lease_refused_for_terminal_run_and_raises_for_unknown(
+    repository: SqlRunRepository, session_id: uuid.UUID
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.apply(
+        run_id, RunStatus.RECEIVED, RunStatus.CANCELLED, [_status_event(RunStatus.CANCELLED)]
+    )
+    assert await repository.acquire_lease(run_id, "api-1", 30) is None
+    with pytest.raises(RunNotFound):
+        await repository.acquire_lease(uuid.uuid4(), "api-1", 30)
+
+
+async def test_renew_lease_extends_expiry_for_the_owner_only(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.acquire_lease(run_id, "api-1", 30)
+    _, first = await _lease_of(migrated_engine, run_id)
+    await asyncio.sleep(0.02)
+    assert await repository.renew_lease(run_id, "api-1", 30) is True
+    _, second = await _lease_of(migrated_engine, run_id)
+    assert second > first  # type: ignore[operator]
+    assert await repository.renew_lease(run_id, "api-2", 30) is False
+    assert await repository.renew_lease(uuid.uuid4(), "api-1", 30) is False
+
+
+async def test_release_lease_clears_only_the_owners_lease(
+    repository: SqlRunRepository, session_id: uuid.UUID, migrated_engine: AsyncEngine
+) -> None:
+    run_id = await _new_run(repository, session_id)
+    await repository.acquire_lease(run_id, "api-1", 30)
+    await repository.release_lease(run_id, "api-2")
+    assert (await _lease_of(migrated_engine, run_id))[0] == "api-1"
+    await repository.release_lease(run_id, "api-1")
+    assert await _lease_of(migrated_engine, run_id) == (None, None)
+
+
 # --- schema ---------------------------------------------------------------
 
 
