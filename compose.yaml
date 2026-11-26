@@ -1,0 +1,117 @@
+# Local stack. Every published port is bound to the loopback interface.
+# Secrets come from the untracked .env file; none are stored here.
+# POSTGRES_PASSWORD must match the password inside DATABASE_URL in .env.
+
+name: proofmatch
+
+x-api-image: &api-image
+  image: proofmatch-api:local
+  build:
+    context: .
+    dockerfile: infra/api.Dockerfile
+
+x-api-env: &api-env
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://proofmatch:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/proofmatch
+    REDIS_URL: redis://redis:6379/0
+    PARTNER_SIM_URL: http://partner-sim:8100
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_USER: proofmatch
+      POSTGRES_DB: proofmatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proofmatch -d proofmatch"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:8.8.4
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: [*api-image, *api-env]
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: [*api-image, *api-env]
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 10s
+
+  partner-sim:
+    <<: [*api-image, *api-env]
+    command: ["uvicorn", "partner_sim.app:app", "--host", "0.0.0.0", "--port", "8100"]
+    ports:
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 5s
+
+  web:
+    image: proofmatch-web:local
+    build:
+      context: .
+      dockerfile: infra/web.Dockerfile
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/', {signal: AbortSignal.timeout(2000)}).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  db-data:
