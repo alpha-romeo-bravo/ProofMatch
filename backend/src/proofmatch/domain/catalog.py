@@ -4,7 +4,10 @@ Amounts are integer cents. Rates and fees are ``Decimal`` percentages (``12`` me
 ``max_dti`` is a ratio of monthly obligations to monthly income (``0.43`` means 43%).
 """
 
-from dataclasses import dataclass
+import hashlib
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass, fields
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any
@@ -12,7 +15,7 @@ from uuid import UUID
 
 from proofmatch.domain.intent import US_STATES, CreditBand, Employment, Purpose
 
-__all__ = ["ProductRules"]
+__all__ = ["ProductRules", "catalog_version", "rules_as_plain"]
 
 _ZERO = Decimal(0)
 
@@ -102,3 +105,48 @@ class ProductRules:
         _members("allowed_states", self.allowed_states, US_STATES)
         _members("allowed_purposes", self.allowed_purposes, frozenset(Purpose))
         _members("allowed_employment", self.allowed_employment, frozenset(Employment))
+
+
+def _plain(value: Any) -> Any:
+    """A JSON-serialisable form of a rule value, independent of how it was stored."""
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f")
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, frozenset):
+        return sorted(_plain(item) for item in value)
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    if isinstance(value, str):  # includes the string enums
+        return str(value)
+    return value
+
+
+def rules_as_plain(rules: ProductRules) -> dict[str, Any]:
+    """Every rule of a product version as JSON-serialisable values, in a stable form."""
+    return {field.name: _plain(getattr(rules, field.name)) for field in fields(rules)}
+
+
+def catalog_version(
+    partners: Iterable[tuple[str, str]],
+    products: Iterable[ProductRules],
+    documents: Iterable[tuple[UUID, str, str]],
+) -> str:
+    """A short fingerprint of a catalog: 12 hex characters of a SHA-256 digest.
+
+    ``partners`` are ``(key, name)`` pairs, ``documents`` are ``(product_version_id, kind,
+    content_hash)`` triples. The digest covers every product rule, so any change to a published
+    rule or document gives a new version. The order of the inputs does not matter.
+    """
+    payload = {
+        "partners": sorted([key, name] for key, name in partners),
+        "products": [
+            rules_as_plain(rules)
+            for rules in sorted(products, key=lambda rules: (rules.partner_key, rules.product_key))
+        ],
+        "documents": sorted(
+            [str(version_id), kind, digest] for version_id, kind, digest in documents
+        ),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]

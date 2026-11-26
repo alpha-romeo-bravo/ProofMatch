@@ -10,16 +10,19 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
+from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
     "CancelReason",
+    "CatalogRepository",
     "Clock",
     "CreateResult",
     "EventBus",
     "IdempotencyConflict",
     "MatchPipeline",
     "NewEvent",
+    "PartnerInfo",
     "RunContext",
     "RunExecutor",
     "RunNotFound",
@@ -147,6 +150,29 @@ class RunRepository(Protocol):
 
     async def release_lease(self, run_id: UUID, owner: str) -> None:
         """Give up ``owner``'s lease. Does nothing if another owner holds it."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class PartnerInfo:
+    partner_id: UUID
+    key: str
+    name: str
+
+
+class CatalogRepository(Protocol):
+    """Read access to the loan product catalog."""
+
+    async def current_products(self) -> list[ProductRules]:
+        """The current version of every product, ordered by partner then product key."""
+        ...
+
+    async def partners(self) -> list[PartnerInfo]:
+        """Every partner, ordered by key."""
+        ...
+
+    async def catalog_version(self) -> str:
+        """A short fingerprint of the current catalog content, 12 hex characters."""
         ...
 
 

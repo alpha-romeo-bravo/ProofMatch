@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from proofmatch.domain.catalog import ProductRules
+from proofmatch.domain.catalog import ProductRules, catalog_version
 from proofmatch.domain.intent import CreditBand, Employment, Purpose
 
 D = Decimal
@@ -97,3 +97,48 @@ def test_equal_bounds_are_allowed() -> None:
 def test_inconsistent_rules_raise(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         make_rules(**overrides)
+
+
+def test_catalog_version_is_twelve_hex_characters() -> None:
+    version = catalog_version([("partner-a", "Partner A")], [make_rules()], [])
+    assert len(version) == 12
+    assert int(version, 16) >= 0
+
+
+def test_catalog_version_ignores_input_order() -> None:
+    first = make_rules(product_key="one", product_version_id=UUID(int=1))
+    second = make_rules(product_key="two", product_version_id=UUID(int=2))
+    documents = [(UUID(int=1), "terms", "a" * 64), (UUID(int=2), "fees", "b" * 64)]
+    partners = [("partner-a", "Partner A"), ("partner-b", "Partner B")]
+    forward = catalog_version(partners, [first, second], documents)
+    backward = catalog_version(partners[::-1], [second, first], documents[::-1])
+    assert forward == backward
+
+
+def test_catalog_version_ignores_trailing_zeros_in_decimals() -> None:
+    a = catalog_version([], [make_rules(rate_min=D("8"), max_dti=D("0.43"))], [])
+    b = catalog_version([], [make_rules(rate_min=D("8.000"), max_dti=D("0.430"))], [])
+    assert a == b
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"rate_max": D("25")},
+        {"allowed_states": frozenset({"CA"})},
+        {"min_credit_band": CreditBand.GOOD},
+        {"terms_months": (12, 24)},
+        {"sponsored": True},
+    ],
+)
+def test_catalog_version_changes_when_a_rule_changes(overrides: dict[str, Any]) -> None:
+    assert catalog_version([], [make_rules()], []) != catalog_version(
+        [], [make_rules(**overrides)], []
+    )
+
+
+def test_catalog_version_changes_when_a_document_changes() -> None:
+    rules = make_rules()
+    first = catalog_version([], [rules], [(rules.product_version_id, "terms", "a" * 64)])
+    second = catalog_version([], [rules], [(rules.product_version_id, "terms", "b" * 64)])
+    assert first != second
