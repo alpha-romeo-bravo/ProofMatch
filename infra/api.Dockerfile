@@ -1,7 +1,7 @@
 # One image serves the API, the partner simulator and the migration job.
 # Build from the repository root: docker build -f infra/api.Dockerfile .
 
-FROM ghcr.io/astral-sh/uv:0.11.2 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 
 FROM python:3.13.18-slim-trixie AS build
 COPY --from=uv /uv /uvx /bin/
