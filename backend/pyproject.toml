@@ -34,6 +34,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not integration'"
 markers = ["integration: needs the Compose Postgres and Redis"]
 
 [tool.ruff]
@@ -52,7 +53,53 @@ strict = true
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
-packages = ["proofmatch", "partner_sim"]
+files = ["src", "tests", "migrations"]
 
 [tool.ruff.format]
 line-ending = "lf"
+
+[tool.coverage.run]
+branch = true
+source = ["proofmatch"]
+
+[tool.importlinter]
+root_package = "proofmatch"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers: api and adapters above application above domain"
+type = "layers"
+layers = [
+    "proofmatch.api | proofmatch.adapters",
+    "proofmatch.application",
+    "proofmatch.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain imports no framework, IO or cross-cutting package"
+type = "forbidden"
+source_modules = ["proofmatch.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "sqlalchemy",
+    "asyncpg",
+    "redis",
+    "httpx",
+    "structlog",
+    "proofmatch.observability",
+    "proofmatch.config",
+]
+
+[[tool.importlinter.contracts]]
+name = "Application imports no SDK, SQL or web framework"
+type = "forbidden"
+source_modules = ["proofmatch.application"]
+forbidden_modules = ["sqlalchemy", "asyncpg", "redis", "httpx", "fastapi"]
+
+[[tool.importlinter.contracts]]
+name = "API does not import adapters; only main wires them"
+type = "forbidden"
+source_modules = ["proofmatch.api"]
+forbidden_modules = ["proofmatch.adapters"]

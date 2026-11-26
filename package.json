@@ -10,7 +10,7 @@
     "lint": "pnpm lint:api && pnpm lint:web",
     "lint:api": "uv --directory backend run ruff check . && uv --directory backend run ruff format --check . && uv --directory backend run lint-imports",
     "lint:web": "pnpm --dir web lint && pnpm --dir web format:check",
-    "typecheck": "uv --directory backend run mypy src tests && pnpm --dir web typecheck",
+    "typecheck": "uv --directory backend run mypy && pnpm --dir web typecheck",
     "test": "uv --directory backend run pytest && pnpm --dir web test",
     "test:integration": "uv --directory backend run pytest -m integration",
     "e2e": "pnpm --dir web exec playwright test",
