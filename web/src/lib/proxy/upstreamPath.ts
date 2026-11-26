@@ -3,6 +3,11 @@
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** True for a canonical UUID, the only shape a run id can have. */
+export function isUuid(value: string): boolean {
+  return UUID.test(value);
+}
+
 type Method = "GET" | "POST";
 
 const ROUTES: readonly { method: Method; pattern: readonly string[] }[] = [
@@ -17,7 +22,7 @@ export function upstreamPath(method: string, segments: readonly string[]): strin
   for (const route of ROUTES) {
     if (route.method !== method || route.pattern.length !== segments.length) continue;
     const matches = route.pattern.every((part, index) =>
-      part === ":id" ? UUID.test(segments[index]) : part === segments[index],
+      part === ":id" ? isUuid(segments[index]) : part === segments[index],
     );
     if (matches) return `/v1/${segments.join("/")}`;
   }
