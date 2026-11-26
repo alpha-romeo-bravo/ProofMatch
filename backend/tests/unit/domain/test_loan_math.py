@@ -9,7 +9,6 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from proofmatch.adapters.fake_pipeline import DEMO_OFFERS, DEMO_PRINCIPAL_CENTS, DemoOffer
 from proofmatch.domain.loan_math import (
     LoanFigures,
     apr_pct,
@@ -18,6 +17,7 @@ from proofmatch.domain.loan_math import (
     price_loan,
 )
 from proofmatch.domain.money import round_half_up_cents
+from tests.fake_pipeline import DEMO_OFFERS, DEMO_PRINCIPAL_CENTS, DemoOffer
 
 DOMAIN_DIR = Path(__file__).resolve().parents[3] / "src" / "proofmatch" / "domain"
 

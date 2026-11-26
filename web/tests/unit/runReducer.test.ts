@@ -17,6 +17,7 @@ function offer(rank: number): OfferSummary {
   return {
     quote_id: `quote-${rank}`,
     rank,
+    partner_key: `demo-${rank}`,
     partner_display_name: `Demo lender ${rank}`,
     monthly_payment_cents: 33214,
     total_cost_cents: 1195704,

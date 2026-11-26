@@ -3,12 +3,21 @@
 All money is integer cents. ``current_debt_apr`` is a ``Decimal`` percentage.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, StrEnum
 from typing import Any
 
-__all__ = ["US_STATES", "CreditBand", "Employment", "Intent", "Purpose"]
+__all__ = [
+    "US_STATES",
+    "CreditBand",
+    "Employment",
+    "Intent",
+    "Purpose",
+    "intent_from_plain",
+    "intent_to_plain",
+]
 
 
 class CreditBand(StrEnum):
@@ -152,3 +161,40 @@ class Intent:
     @property
     def monthly_income_cents(self) -> int:
         return self.annual_income_cents // 12
+
+
+def intent_to_plain(intent: Intent) -> dict[str, Any]:
+    """The intent as JSON-safe values in one canonical spelling (decimals as plain strings)."""
+    apr = intent.current_debt_apr
+    return {
+        "amount_cents": intent.amount_cents,
+        "purpose": intent.purpose.value,
+        "credit_band": intent.credit_band.value,
+        "annual_income_cents": intent.annual_income_cents,
+        "employment": intent.employment.value,
+        "state": intent.state,
+        "monthly_debt_cents": intent.monthly_debt_cents,
+        "preferred_term_months": intent.preferred_term_months,
+        "max_monthly_payment_cents": intent.max_monthly_payment_cents,
+        "current_debt_apr": None if apr is None else format(apr.normalize(), "f"),
+    }
+
+
+def intent_from_plain(plain: Mapping[str, Any]) -> Intent:
+    """Rebuild an intent from ``intent_to_plain`` output; raises ``ValueError`` if invalid."""
+    apr = plain.get("current_debt_apr")
+    try:
+        return Intent(
+            amount_cents=plain["amount_cents"],
+            purpose=plain["purpose"],
+            credit_band=plain["credit_band"],
+            annual_income_cents=plain["annual_income_cents"],
+            employment=plain["employment"],
+            state=plain["state"],
+            monthly_debt_cents=plain.get("monthly_debt_cents"),
+            preferred_term_months=plain.get("preferred_term_months"),
+            max_monthly_payment_cents=plain.get("max_monthly_payment_cents"),
+            current_debt_apr=None if apr is None else Decimal(apr),
+        )
+    except (KeyError, ArithmeticError) as error:
+        raise ValueError("not a valid stored intent") from error

@@ -70,6 +70,7 @@ class DemoOffer:
         return {
             "quote_id": self.quote_id,
             "rank": self.rank,
+            "partner_key": self.partner_key,
             "partner_display_name": _DISPLAY_NAMES[self.partner_key],
             "monthly_payment_cents": self.monthly_payment_cents,
             "total_cost_cents": self.total_cost_cents,

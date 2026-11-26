@@ -12,6 +12,8 @@ from proofmatch.domain.intent import (
     Employment,
     Intent,
     Purpose,
+    intent_from_plain,
+    intent_to_plain,
 )
 
 
@@ -170,3 +172,50 @@ def test_money_and_count_fields_must_be_integers(field: str, value: Any) -> None
 def test_current_debt_apr_must_be_decimal(value: Any) -> None:
     with pytest.raises(ValueError, match="current_debt_apr"):
         make_intent(current_debt_apr=value)
+
+
+def test_plain_form_is_json_safe_and_round_trips() -> None:
+    intent = make_intent(
+        monthly_debt_cents=30_000,
+        preferred_term_months=36,
+        max_monthly_payment_cents=40_000,
+        current_debt_apr=Decimal("22.50"),
+    )
+    plain = intent_to_plain(intent)
+    assert plain == {
+        "amount_cents": 800_000,
+        "purpose": "debt_consolidation",
+        "credit_band": "fair",
+        "annual_income_cents": 4_800_000,
+        "employment": "employed",
+        "state": "TX",
+        "monthly_debt_cents": 30_000,
+        "preferred_term_months": 36,
+        "max_monthly_payment_cents": 40_000,
+        "current_debt_apr": "22.5",
+    }
+    assert intent_from_plain(plain) == intent
+
+
+def test_plain_form_of_a_minimal_intent_has_null_optionals() -> None:
+    plain = intent_to_plain(make_intent())
+    assert plain["monthly_debt_cents"] is None
+    assert plain["current_debt_apr"] is None
+    assert intent_from_plain(plain) == make_intent()
+
+
+def test_plain_form_does_not_depend_on_decimal_spelling() -> None:
+    assert intent_to_plain(make_intent(current_debt_apr=Decimal("6.0"))) == intent_to_plain(
+        make_intent(current_debt_apr=Decimal("6.00"))
+    )
+    assert (
+        intent_to_plain(make_intent(current_debt_apr=Decimal("100")))["current_debt_apr"] == "100"
+    )
+
+
+def test_intent_from_plain_validates() -> None:
+    plain = intent_to_plain(make_intent())
+    with pytest.raises(ValueError, match="state"):
+        intent_from_plain({**plain, "state": "ZZ"})
+    with pytest.raises(ValueError):
+        intent_from_plain({k: v for k, v in plain.items() if k != "amount_cents"})

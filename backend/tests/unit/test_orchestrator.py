@@ -7,7 +7,6 @@ from collections.abc import Callable
 import pytest
 
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
-from proofmatch.adapters.fake_pipeline import FakeMatchPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import (
     MatchPipeline,
@@ -18,6 +17,7 @@ from proofmatch.application.ports import (
 from proofmatch.application.runs import RunAlreadyFinished, RunService
 from proofmatch.domain.run_state import RunStatus
 from tests.conftest import LogCapture
+from tests.fake_pipeline import FakeMatchPipeline
 from tests.fakes import (
     InMemoryRunRepository,
     ManualClock,

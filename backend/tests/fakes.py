@@ -12,11 +12,13 @@ from proofmatch.application.ports import (
     IdempotencyConflict,
     NewEvent,
     RunNotFound,
+    RunRecords,
     RunSnapshot,
     StaleStatus,
     StoredEvent,
 )
 from proofmatch.application.runs import normalise_event
+from proofmatch.domain.intent import Intent
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
@@ -106,7 +108,9 @@ class _Row:
     degraded_reasons: tuple[str, ...] = ()
     error_code: str | None = None
     lease_owner: str | None = None
+    intent: Intent | None = None
     events: list[StoredEvent] = field(default_factory=list)
+    records: list[RunRecords] = field(default_factory=list)
 
 
 class InMemoryRunRepository:
@@ -121,14 +125,18 @@ class InMemoryRunRepository:
         return None
 
     async def create_run(
-        self, session_id: uuid.UUID, idempotency_key: str, request_hash: str
+        self,
+        session_id: uuid.UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent: Intent | None = None,
     ) -> CreateResult:
         for row in self._rows.values():
             if row.session_id == session_id and row.key == idempotency_key:
                 if row.request_hash != request_hash:
                     raise IdempotencyConflict
                 return CreateResult(created=False, run=self._snapshot(row))
-        row = _Row(uuid.uuid4(), session_id, idempotency_key, request_hash)
+        row = _Row(uuid.uuid4(), session_id, idempotency_key, request_hash, intent=intent)
         row.events.append(
             normalise_event(
                 row.run_id,
@@ -155,12 +163,15 @@ class InMemoryRunRepository:
         *,
         degraded_reasons: Sequence[str] = (),
         error_code: str | None = None,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
         row = self._row(run_id)
         if row.status is not expected:
             raise StaleStatus(expected, row.status)
         transition(row.status, target)
         stored = self._append(row, events)
+        if records is not None:
+            row.records.append(records)
         row.status = target
         if degraded_reasons:
             row.degraded_reasons = tuple(degraded_reasons)
@@ -169,12 +180,23 @@ class InMemoryRunRepository:
         return stored
 
     async def append_events(
-        self, run_id: uuid.UUID, expected: RunStatus, events: Sequence[NewEvent]
+        self,
+        run_id: uuid.UUID,
+        expected: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
         row = self._row(run_id)
         if row.status is not expected:
             raise StaleStatus(expected, row.status)
-        return self._append(row, events)
+        stored = self._append(row, events)
+        if records is not None:
+            row.records.append(records)
+        return stored
+
+    async def stored_intent(self, run_id: uuid.UUID) -> Intent | None:
+        return self._row(run_id).intent
 
     async def events_after(self, run_id: uuid.UUID, after_seq: int) -> list[StoredEvent]:
         return [event for event in self._row(run_id).events if event.seq > after_seq]
@@ -216,6 +238,9 @@ class InMemoryRunRepository:
 
     def events_of(self, run_id: uuid.UUID) -> list[StoredEvent]:
         return list(self._row(run_id).events)
+
+    def records_of(self, run_id: uuid.UUID) -> list[RunRecords]:
+        return list(self._row(run_id).records)
 
     def _row(self, run_id: uuid.UUID) -> _Row:
         row = self._rows.get(run_id)

@@ -12,7 +12,9 @@ from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from proofmatch.domain.catalog import ProductRules
+from proofmatch.domain.eligibility import MatchStatus
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.loan_math import LoanFigures
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
@@ -21,9 +23,13 @@ __all__ = [
     "Clock",
     "CreateResult",
     "EventBus",
+    "ExclusionRecord",
     "IdempotencyConflict",
+    "IntentResolution",
+    "IntentSource",
     "MatchPipeline",
     "NewEvent",
+    "PartnerCallRecord",
     "PartnerFailed",
     "PartnerFailureReason",
     "PartnerGateway",
@@ -31,9 +37,12 @@ __all__ = [
     "PartnerQuoted",
     "PartnerResult",
     "PartnerTerms",
+    "QuoteRecord",
+    "RankingRecord",
     "RunContext",
     "RunExecutor",
     "RunNotFound",
+    "RunRecords",
     "RunRepository",
     "RunSnapshot",
     "StaleStatus",
@@ -94,15 +103,76 @@ class CreateResult:
     run: RunSnapshot
 
 
+@dataclass(frozen=True, slots=True)
+class ExclusionRecord:
+    """A product version the intent was filtered out of, with every failing rule."""
+
+    product_version_id: UUID
+    reason_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PartnerCallRecord:
+    """How one partner call ended: ``responded`` or a failure reason."""
+
+    partner_id: UUID
+    outcome: str
+    latency_ms: int
+    attempts: int
+    error_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class QuoteRecord:
+    """A priced quote. ``raw`` holds the validated terms, never unvalidated partner text."""
+
+    quote_id: UUID
+    partner_id: UUID
+    product_version_id: UUID
+    figures: LoanFigures
+    prepayment_penalty: bool
+    late_fee_cents: int
+    match_status: MatchStatus
+    sponsored: bool
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class RankingRecord:
+    quote_id: UUID
+    rank: int
+    score: Decimal
+    components: Mapping[str, Decimal]
+    ranker_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecords:
+    """Rows written in the same transaction as the events that announce them."""
+
+    catalog_version: str | None = None
+    intent: Intent | None = None
+    exclusions: Sequence[ExclusionRecord] = ()
+    partner_calls: Sequence[PartnerCallRecord] = ()
+    quotes: Sequence[QuoteRecord] = ()
+    rankings: Sequence[RankingRecord] = ()
+
+
 class RunRepository(Protocol):
     async def ensure_session(self, session_id: UUID) -> None:
         """Create the session row if needed and refresh its ``last_seen_at``."""
         ...
 
     async def create_run(
-        self, session_id: UUID, idempotency_key: str, request_hash: str
+        self,
+        session_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent: Intent | None = None,
     ) -> CreateResult:
         """Create a run in ``RECEIVED`` with its first event, or return the existing one.
+
+        A structured ``intent`` is stored with the run; a run created from a message has none.
 
         The same key with the same hash returns the existing run with
         ``created=False``. The same key with a different hash raises
@@ -123,8 +193,9 @@ class RunRepository(Protocol):
         *,
         degraded_reasons: Sequence[str] = (),
         error_code: str | None = None,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
-        """Move a run to ``target`` and append ``events``, atomically.
+        """Move a run to ``target``, append ``events`` and write ``records``, atomically.
 
         Raises ``RunNotFound``, ``StaleStatus`` when the status is not
         ``expected``, or ``IllegalTransition`` when the move is not allowed.
@@ -136,12 +207,21 @@ class RunRepository(Protocol):
         ...
 
     async def append_events(
-        self, run_id: UUID, expected: RunStatus, events: Sequence[NewEvent]
+        self,
+        run_id: UUID,
+        expected: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
-        """Append ``events`` without changing the status, atomically.
+        """Append ``events`` and write ``records`` without changing the status, atomically.
 
         Raises ``RunNotFound`` or ``StaleStatus`` when the status is not ``expected``.
         """
+        ...
+
+    async def stored_intent(self, run_id: UUID) -> Intent | None:
+        """The structured intent stored with the run, or ``None`` for a message run."""
         ...
 
     async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
@@ -309,12 +389,32 @@ class RunContext(Protocol):
         events: Sequence[NewEvent],
         *,
         degraded_reasons: Sequence[str] = (),
+        error_code: str | None = None,
+        records: RunRecords | None = None,
     ) -> None:
-        """Move to ``target`` and append ``events`` in one transaction, then wake readers."""
+        """Move to ``target``, append ``events`` and write ``records`` in one transaction,
+        then wake readers."""
         ...
 
-    async def append(self, events: Sequence[NewEvent]) -> None:
-        """Append ``events`` without changing the status, then wake readers."""
+    async def append(
+        self, events: Sequence[NewEvent], *, records: RunRecords | None = None
+    ) -> None:
+        """Append ``events`` and write ``records`` without changing the status, then wake
+        readers."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class IntentResolution:
+    """The intent a run is matched on and where it came from."""
+
+    intent: Intent
+    source: Literal["posted", "stub"]
+
+
+class IntentSource(Protocol):
+    async def resolve(self, run_id: UUID) -> IntentResolution:
+        """The intent for the run: the structured one posted with it, else a stand-in's."""
         ...
 
 

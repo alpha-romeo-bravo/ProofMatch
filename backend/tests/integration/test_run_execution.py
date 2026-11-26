@@ -15,7 +15,6 @@ from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
-from proofmatch.adapters.fake_pipeline import FakeMatchPipeline
 from proofmatch.api.app import create_app
 from proofmatch.api.session import SessionId, sign_session
 from proofmatch.application.orchestrator import RunOrchestrator
@@ -23,6 +22,7 @@ from proofmatch.application.ports import MatchPipeline, NewEvent, RunContext
 from proofmatch.config.settings import Settings
 from proofmatch.domain.run_state import RunStatus
 from tests.conftest import VALID_SECRET
+from tests.fake_pipeline import FakeMatchPipeline
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

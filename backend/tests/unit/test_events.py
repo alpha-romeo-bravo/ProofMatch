@@ -12,13 +12,17 @@ from proofmatch.application.events import (
     IntentChip,
     IntentParsedData,
     IntentParsedEvent,
+    NoMatch,
     OffersRankedData,
     OffersRankedEvent,
     OfferSummary,
+    PartnerContact,
     PartnerFailedData,
     PartnerFailedEvent,
     PartnerRespondedData,
     PartnerRespondedEvent,
+    PartnersContactedData,
+    PartnersContactedEvent,
     RunCompletedData,
     RunCompletedEvent,
     RunEvent,
@@ -27,6 +31,8 @@ from proofmatch.application.events import (
     RunStatusData,
     RunStatusEvent,
 )
+from proofmatch.application.ports import NewEvent
+from proofmatch.application.runs import normalise_event
 from proofmatch.domain.run_state import RunStatus
 
 RUN_ID = uuid.UUID("0190f3a2-7b1c-7a55-8f3e-2d4c5b6a7e88")
@@ -38,6 +44,7 @@ def _offer(**overrides: Any) -> OfferSummary:
     values: dict[str, Any] = {
         "quote_id": "q_1",
         "rank": 1,
+        "partner_key": "demo_a",
         "partner_display_name": "Demo lender A",
         "monthly_payment_cents": 33214,
         "total_cost_cents": 1195704,
@@ -90,6 +97,13 @@ ALL_EVENTS: list[Any] = [
         **_envelope(7),
         type="run.failed",
         data=RunFailedData(code="internal_error", retryable=True),
+    ),
+    PartnersContactedEvent(
+        **_envelope(8),
+        type="partners.contacted",
+        data=PartnersContactedData(
+            partners=[PartnerContact(partner_key="demo_a", display_name="Demo lender A")]
+        ),
     ),
 ]
 
@@ -245,3 +259,54 @@ def test_completed_status_must_be_a_completed_state() -> None:
 def test_models_are_immutable() -> None:
     with pytest.raises(ValidationError):
         _offer().rank = 2  # type: ignore[misc]
+
+
+def test_offer_summary_carries_partner_key_and_optional_score_components() -> None:
+    plain = _offer()
+    assert plain.partner_key == "demo_a"
+    assert plain.score_components is None
+    scored = _offer(score_components={"cost": "0.9", "certainty": Decimal("1")})
+    assert scored.model_dump(mode="json")["score_components"] == {"cost": "0.9", "certainty": "1"}
+
+
+@pytest.mark.parametrize("bad", [0.5, 1, "abc", "1e3"])
+def test_score_components_must_be_decimal_strings(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        _offer(score_components={"cost": bad})
+
+
+def test_no_match_is_optional_on_completed_and_lists_reason_counts() -> None:
+    plain = RunCompletedData(status=RunStatus.COMPLETED, degraded_reasons=[])
+    assert plain.no_match is None
+    empty = RunCompletedData.model_validate(
+        {
+            "status": "COMPLETED",
+            "degraded_reasons": [],
+            "no_match": {"reason_counts": [{"reason_code": "state", "count": 40}]},
+        }
+    )
+    assert empty.no_match == NoMatch.model_validate(
+        {"reason_counts": [{"reason_code": "state", "count": 40}]}
+    )
+    with pytest.raises(ValidationError):
+        RunCompletedData.model_validate(
+            {
+                "status": "COMPLETED",
+                "degraded_reasons": [],
+                "no_match": {"reason_counts": [{"reason_code": "state", "count": -1}]},
+            }
+        )
+
+
+def test_stored_payloads_leave_out_absent_optional_fields() -> None:
+    stored = normalise_event(
+        RUN_ID,
+        1,
+        AT,
+        NewEvent("run.completed", {"status": "COMPLETED", "degraded_reasons": []}),
+    )
+    assert dict(stored.data) == {"status": "COMPLETED", "degraded_reasons": []}
+
+
+def test_partners_contacted_may_be_empty() -> None:
+    assert PartnersContactedData(partners=[]).partners == []
