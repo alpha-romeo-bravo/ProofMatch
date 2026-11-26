@@ -1,0 +1,245 @@
+"""Test doubles shared by unit tests: an in-memory repository, a manual clock and a bus."""
+
+import asyncio
+import heapq
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from proofmatch.application.ports import (
+    CreateResult,
+    IdempotencyConflict,
+    NewEvent,
+    RunNotFound,
+    RunSnapshot,
+    StaleStatus,
+    StoredEvent,
+)
+from proofmatch.application.runs import normalise_event
+from proofmatch.domain.run_state import RunStatus, is_terminal, transition
+
+EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+async def settle(rounds: int = 25) -> None:
+    """Let every ready task run until the loop is idle (no I/O is involved)."""
+    for _ in range(rounds):
+        await asyncio.sleep(0)
+
+
+class ManualClock:
+    """Time moves only when the test says so."""
+
+    def __init__(self) -> None:
+        self._now = EPOCH
+        self._waiters: list[tuple[float, int, asyncio.Future[None]]] = []
+        self._elapsed = 0.0
+        self._counter = 0
+        self.sleeps: list[float] = []
+
+    def now(self) -> datetime:
+        return self._now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._counter += 1
+        heapq.heappush(self._waiters, (self._elapsed + seconds, self._counter, future))
+        await future
+
+    async def advance(self, seconds: float) -> None:
+        target = self._elapsed + seconds
+        while self._waiters and self._waiters[0][0] <= target:
+            due, _, future = heapq.heappop(self._waiters)
+            self._elapsed = due
+            self._now = EPOCH + timedelta(seconds=due)
+            if not future.done():
+                future.set_result(None)
+            await settle()
+        self._elapsed = target
+        self._now = EPOCH + timedelta(seconds=target)
+        await settle()
+
+
+class RecordingBus:
+    def __init__(self) -> None:
+        self.published: list[uuid.UUID] = []
+
+    def publish(self, run_id: uuid.UUID) -> None:
+        self.published.append(run_id)
+
+    def cursor(self, run_id: uuid.UUID) -> int:
+        return len(self.published)
+
+    async def wait(self, run_id: uuid.UUID, timeout_s: float, *, after: int | None = None) -> bool:
+        return False
+
+
+class RecordingExecutor:
+    def __init__(self) -> None:
+        self.submitted: list[uuid.UUID] = []
+        self.cancel_result = False
+        self.cancelled: list[uuid.UUID] = []
+
+    def submit(self, run_id: uuid.UUID) -> None:
+        self.submitted.append(run_id)
+
+    async def cancel(self, run_id: uuid.UUID) -> bool:
+        self.cancelled.append(run_id)
+        return self.cancel_result
+
+    async def shutdown(self, grace_s: float) -> None:
+        return None
+
+
+@dataclass(slots=True)
+class _Row:
+    run_id: uuid.UUID
+    session_id: uuid.UUID
+    key: str
+    request_hash: str
+    status: RunStatus = RunStatus.RECEIVED
+    degraded_reasons: tuple[str, ...] = ()
+    error_code: str | None = None
+    lease_owner: str | None = None
+    events: list[StoredEvent] = field(default_factory=list)
+
+
+class InMemoryRunRepository:
+    """Behaves like the SQL repository for what the orchestrator needs."""
+
+    def __init__(self, clock: ManualClock) -> None:
+        self._clock = clock
+        self._rows: dict[uuid.UUID, _Row] = {}
+        self.renewals: list[uuid.UUID] = []
+
+    async def ensure_session(self, session_id: uuid.UUID) -> None:
+        return None
+
+    async def create_run(
+        self, session_id: uuid.UUID, idempotency_key: str, request_hash: str
+    ) -> CreateResult:
+        for row in self._rows.values():
+            if row.session_id == session_id and row.key == idempotency_key:
+                if row.request_hash != request_hash:
+                    raise IdempotencyConflict
+                return CreateResult(created=False, run=self._snapshot(row))
+        row = _Row(uuid.uuid4(), session_id, idempotency_key, request_hash)
+        row.events.append(
+            normalise_event(
+                row.run_id,
+                1,
+                self._clock.now(),
+                NewEvent(type="run.status", data={"status": "RECEIVED"}),
+            )
+        )
+        self._rows[row.run_id] = row
+        return CreateResult(created=True, run=self._snapshot(row))
+
+    async def get_run(self, session_id: uuid.UUID, run_id: uuid.UUID) -> RunSnapshot | None:
+        row = self._rows.get(run_id)
+        if row is None or row.session_id != session_id:
+            return None
+        return self._snapshot(row)
+
+    async def apply(
+        self,
+        run_id: uuid.UUID,
+        expected: RunStatus,
+        target: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        degraded_reasons: Sequence[str] = (),
+        error_code: str | None = None,
+    ) -> list[StoredEvent]:
+        row = self._row(run_id)
+        if row.status is not expected:
+            raise StaleStatus(expected, row.status)
+        transition(row.status, target)
+        stored = self._append(row, events)
+        row.status = target
+        if degraded_reasons:
+            row.degraded_reasons = tuple(degraded_reasons)
+        if error_code is not None:
+            row.error_code = error_code
+        return stored
+
+    async def append_events(
+        self, run_id: uuid.UUID, expected: RunStatus, events: Sequence[NewEvent]
+    ) -> list[StoredEvent]:
+        row = self._row(run_id)
+        if row.status is not expected:
+            raise StaleStatus(expected, row.status)
+        return self._append(row, events)
+
+    async def events_after(self, run_id: uuid.UUID, after_seq: int) -> list[StoredEvent]:
+        return [event for event in self._row(run_id).events if event.seq > after_seq]
+
+    async def acquire_lease(self, run_id: uuid.UUID, owner: str, ttl_s: float) -> RunStatus | None:
+        row = self._row(run_id)
+        if is_terminal(row.status) or row.lease_owner not in (None, owner):
+            return None
+        row.lease_owner = owner
+        return row.status
+
+    async def renew_lease(self, run_id: uuid.UUID, owner: str, ttl_s: float) -> bool:
+        row = self._row(run_id)
+        if row.lease_owner != owner or is_terminal(row.status):
+            return False
+        self.renewals.append(run_id)
+        return True
+
+    async def release_lease(self, run_id: uuid.UUID, owner: str) -> None:
+        row = self._row(run_id)
+        if row.lease_owner == owner:
+            row.lease_owner = None
+
+    # Inspection helpers for tests.
+    def status_of(self, run_id: uuid.UUID) -> RunStatus:
+        return self._row(run_id).status
+
+    def lease_owner_of(self, run_id: uuid.UUID) -> str | None:
+        return self._row(run_id).lease_owner
+
+    def error_code_of(self, run_id: uuid.UUID) -> str | None:
+        return self._row(run_id).error_code
+
+    def degraded_reasons_of(self, run_id: uuid.UUID) -> tuple[str, ...]:
+        return self._row(run_id).degraded_reasons
+
+    def types_of(self, run_id: uuid.UUID) -> list[str]:
+        return [event.type for event in self._row(run_id).events]
+
+    def events_of(self, run_id: uuid.UUID) -> list[StoredEvent]:
+        return list(self._row(run_id).events)
+
+    def _row(self, run_id: uuid.UUID) -> _Row:
+        row = self._rows.get(run_id)
+        if row is None:
+            raise RunNotFound
+        return row
+
+    def _append(self, row: _Row, events: Sequence[NewEvent]) -> list[StoredEvent]:
+        stored = [
+            normalise_event(row.run_id, len(row.events) + offset, self._clock.now(), event)
+            for offset, event in enumerate(events, start=1)
+        ]
+        row.events.extend(stored)
+        return stored
+
+    def _snapshot(self, row: _Row) -> RunSnapshot:
+        now = self._clock.now()
+        return RunSnapshot(
+            run_id=row.run_id,
+            session_id=row.session_id,
+            status=row.status,
+            degraded_reasons=row.degraded_reasons,
+            error_code=row.error_code,
+            created_at=now,
+            updated_at=now,
+            completed_at=now if is_terminal(row.status) else None,
+        )

@@ -121,3 +121,38 @@ def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
         assert get_settings() is get_settings()
     finally:
         get_settings.cache_clear()
+
+
+def test_fake_latency_scale_defaults_to_real_time(make_settings: SettingsFactory) -> None:
+    assert make_settings().fake_latency_scale == 1.0
+
+
+def test_fake_latency_scale_accepts_zero_and_rejects_negative(
+    make_settings: SettingsFactory,
+) -> None:
+    assert make_settings(fake_latency_scale=0).fake_latency_scale == 0
+    with pytest.raises(ValidationError):
+        make_settings(fake_latency_scale=-0.1)
+
+
+def test_instance_id_is_generated_and_differs_between_instances(
+    make_settings: SettingsFactory,
+) -> None:
+    first, second = make_settings().instance_id, make_settings().instance_id
+    assert first
+    assert first != second
+
+
+def test_instance_id_can_be_set(make_settings: SettingsFactory) -> None:
+    assert make_settings(instance_id="api-1").instance_id == "api-1"
+
+
+def test_heartbeat_defaults_to_fifteen_seconds(make_settings: SettingsFactory) -> None:
+    assert make_settings().heartbeat_s == 15.0
+
+
+def test_heartbeat_must_be_positive(make_settings: SettingsFactory) -> None:
+    assert make_settings(heartbeat_s=0.1).heartbeat_s == 0.1
+    for value in (0, -1):
+        with pytest.raises(ValidationError):
+            make_settings(heartbeat_s=value)

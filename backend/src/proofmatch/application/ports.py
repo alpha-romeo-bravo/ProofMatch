@@ -1,0 +1,222 @@
+"""Ports: what the application needs from the outside world.
+
+Adapters implement these. Nothing here knows about SQL, HTTP or any SDK.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Protocol
+from uuid import UUID
+
+from proofmatch.domain.run_state import RunStatus
+
+__all__ = [
+    "CancelReason",
+    "Clock",
+    "CreateResult",
+    "EventBus",
+    "IdempotencyConflict",
+    "MatchPipeline",
+    "NewEvent",
+    "RunContext",
+    "RunExecutor",
+    "RunNotFound",
+    "RunRepository",
+    "RunSnapshot",
+    "StaleStatus",
+    "StoredEvent",
+]
+
+
+class IdempotencyConflict(Exception):
+    """The same idempotency key was reused with a different request."""
+
+
+class RunNotFound(Exception):
+    """No such run, or it belongs to another session."""
+
+
+class StaleStatus(Exception):
+    """The run is no longer in the status the caller expected."""
+
+    def __init__(self, expected: RunStatus, actual: RunStatus) -> None:
+        super().__init__(f"expected {expected.value}, found {actual.value}")
+        self.expected = expected
+        self.actual = actual
+
+
+@dataclass(frozen=True, slots=True)
+class NewEvent:
+    """An event to append. ``data`` is validated against the event contract."""
+
+    type: str
+    data: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEvent:
+    seq: int
+    run_id: UUID
+    type: str
+    schema_version: int
+    data: Mapping[str, Any]
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RunSnapshot:
+    run_id: UUID
+    session_id: UUID
+    status: RunStatus
+    degraded_reasons: tuple[str, ...]
+    error_code: str | None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class CreateResult:
+    created: bool
+    run: RunSnapshot
+
+
+class RunRepository(Protocol):
+    async def ensure_session(self, session_id: UUID) -> None:
+        """Create the session row if needed and refresh its ``last_seen_at``."""
+        ...
+
+    async def create_run(
+        self, session_id: UUID, idempotency_key: str, request_hash: str
+    ) -> CreateResult:
+        """Create a run in ``RECEIVED`` with its first event, or return the existing one.
+
+        The same key with the same hash returns the existing run with
+        ``created=False``. The same key with a different hash raises
+        ``IdempotencyConflict``.
+        """
+        ...
+
+    async def get_run(self, session_id: UUID, run_id: UUID) -> RunSnapshot | None:
+        """The run, or ``None`` when it does not exist or belongs to another session."""
+        ...
+
+    async def apply(
+        self,
+        run_id: UUID,
+        expected: RunStatus,
+        target: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        degraded_reasons: Sequence[str] = (),
+        error_code: str | None = None,
+    ) -> list[StoredEvent]:
+        """Move a run to ``target`` and append ``events``, atomically.
+
+        Raises ``RunNotFound``, ``StaleStatus`` when the status is not
+        ``expected``, or ``IllegalTransition`` when the move is not allowed.
+        """
+        ...
+
+    async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
+        """Events with ``seq`` greater than ``after_seq``, in order."""
+        ...
+
+    async def append_events(
+        self, run_id: UUID, expected: RunStatus, events: Sequence[NewEvent]
+    ) -> list[StoredEvent]:
+        """Append ``events`` without changing the status, atomically.
+
+        Raises ``RunNotFound`` or ``StaleStatus`` when the status is not ``expected``.
+        """
+        ...
+
+    async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
+        """Claim the run for ``owner`` for ``ttl_s`` seconds.
+
+        Returns the run's status, or ``None`` when the run has finished or another
+        owner holds an unexpired lease. Raises ``RunNotFound``.
+        """
+        ...
+
+    async def renew_lease(self, run_id: UUID, owner: str, ttl_s: float) -> bool:
+        """Extend ``owner``'s lease. ``False`` when it no longer holds one."""
+        ...
+
+    async def release_lease(self, run_id: UUID, owner: str) -> None:
+        """Give up ``owner``'s lease. Does nothing if another owner holds it."""
+        ...
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...
+
+    async def sleep(self, seconds: float) -> None: ...
+
+
+class EventBus(Protocol):
+    """In-process wake-up for readers waiting on new events of a run.
+
+    The database is the source of truth: a wake-up only says "look again".
+    A reader takes ``cursor`` before it reads, then passes it as ``after`` to
+    ``wait``, so a publish that lands between the read and the wait is not lost.
+    """
+
+    def publish(self, run_id: UUID) -> None: ...
+
+    def cursor(self, run_id: UUID) -> int: ...
+
+    async def wait(self, run_id: UUID, timeout_s: float, *, after: int | None = None) -> bool:
+        """``True`` when woken (or already published since ``after``), ``False`` on timeout."""
+        ...
+
+
+class CancelReason(StrEnum):
+    """Why a running task is being cancelled; carried as the cancellation message."""
+
+    USER = "user"
+    SHUTDOWN = "shutdown"
+
+
+class RunExecutor(Protocol):
+    def submit(self, run_id: UUID) -> None:
+        """Start executing a run in the background."""
+        ...
+
+    async def cancel(self, run_id: UUID) -> bool:
+        """Cancel the run's task if it runs here. ``False`` when there is none."""
+        ...
+
+    async def shutdown(self, grace_s: float) -> None:
+        """Stop accepting runs, wait up to ``grace_s`` for tasks, then interrupt the rest."""
+        ...
+
+
+class RunContext(Protocol):
+    """What a pipeline may do to the run it is executing."""
+
+    @property
+    def run_id(self) -> UUID: ...
+
+    @property
+    def status(self) -> RunStatus: ...
+
+    async def advance(
+        self,
+        target: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        degraded_reasons: Sequence[str] = (),
+    ) -> None:
+        """Move to ``target`` and append ``events`` in one transaction, then wake readers."""
+        ...
+
+    async def append(self, events: Sequence[NewEvent]) -> None:
+        """Append ``events`` without changing the status, then wake readers."""
+        ...
+
+
+class MatchPipeline(Protocol):
+    async def run(self, ctx: RunContext) -> None: ...

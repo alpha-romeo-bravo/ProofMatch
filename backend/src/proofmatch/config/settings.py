@@ -9,6 +9,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,6 +47,12 @@ class Settings(BaseSettings):
     session_secret: SecretStr = Field(min_length=32)
     log_level: str = "INFO"
     log_format: Literal["json", "console"] = "json"
+    #: Multiplies the demo partner latencies: 1.0 in development, 0 for instant runs.
+    fake_latency_scale: float = Field(default=1.0, ge=0)
+    #: Names this process as the owner of the run leases it takes.
+    instance_id: str = Field(default_factory=lambda: f"api-{uuid4().hex[:12]}", min_length=1)
+    #: Seconds an idle event stream waits before sending a keep-alive comment.
+    heartbeat_s: float = Field(default=15.0, gt=0)
 
 
 @lru_cache

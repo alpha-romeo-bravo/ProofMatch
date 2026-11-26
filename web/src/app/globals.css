@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
 /* Design tokens, light theme. Components use these through the @theme mapping below. */
 :root {
@@ -20,6 +22,28 @@
   --duration-fast: 150ms;
   --duration-base: 240ms;
   --duration-slow: 360ms;
+
+  /*
+   * The names the UI primitives expect, pointed at the tokens above. The
+   * primitives' own "muted" surface is not used; `--muted` stays the text token.
+   */
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary: var(--proof);
+  --primary-foreground: var(--on-proof);
+  --secondary: var(--proof-tint);
+  --secondary-foreground: var(--ink);
+  --muted-foreground: var(--muted);
+  --accent: var(--proof-tint);
+  --accent-foreground: var(--ink);
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--control);
+  --ring: var(--proof);
 }
 
 @theme inline {
@@ -37,6 +61,24 @@
   --color-caution-tint: var(--caution-tint);
   --color-danger: var(--danger);
   --color-danger-tint: var(--danger-tint);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 
   --font-display: var(--font-newsreader);
   --font-sans: var(--font-hanken-grotesk);
@@ -58,6 +100,29 @@
 
   --leading-body: 1.5;
   --leading-display: 1.15;
+
+  --animate-rise: pm-rise var(--duration-base) var(--ease-out-soft) both;
+  --animate-fade: pm-fade var(--duration-base) var(--ease-out-soft) both;
+
+  @keyframes pm-rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes pm-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
 }
 
 html {
@@ -69,6 +134,12 @@ body {
   color: var(--ink);
   font-size: 17px;
   line-height: 1.5;
+}
+
+/* One visible focus treatment for every interactive element. */
+:focus-visible {
+  outline: 2px solid var(--proof);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
