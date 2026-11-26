@@ -1,3 +1,4 @@
+import { apiBaseUrl } from "@/lib/api/baseUrl";
 import { forwardRequestHeaders, forwardResponseHeaders } from "@/lib/proxy/forwardHeaders";
 import { upstreamPath } from "@/lib/proxy/upstreamPath";
 
@@ -37,7 +38,7 @@ async function proxy(request: Request, segments: string[]): Promise<Response> {
   const path = upstreamPath(request.method, segments);
   if (path === null) return problem(404, "not_found", "Not found", requestId);
 
-  const base = process.env.API_INTERNAL_URL;
+  const base = apiBaseUrl();
   if (!base) return problem(503, "api_unavailable", "The service is unavailable", requestId);
 
   const isStream = segments[segments.length - 1] === "events";

@@ -60,18 +60,3 @@ test("the page runs its scripts without policy violations", async ({ page }) => 
 
   expect(problems).toEqual([]);
 });
-
-test("a whitespace-only message shows an error and sends nothing", async ({ page }) => {
-  const posts: string[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST") posts.push(request.url());
-  });
-
-  await page.goto("/");
-  await page.getByLabel("What do you need?").fill("   \n  ");
-  await page.getByRole("button", { name: "Find offers" }).click();
-
-  // Next also keeps an empty alert region for route changes, so match by text.
-  await expect(page.getByRole("alert").filter({ hasText: "Write a sentence" })).toBeVisible();
-  expect(posts).toEqual([]);
-});

@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { apiBaseUrl } from "@/lib/api/baseUrl";
 import type { RunSnapshot } from "@/lib/api/types";
 import { isUuid } from "@/lib/proxy/upstreamPath";
 
@@ -19,7 +20,7 @@ export async function loadRun(runId: string): Promise<RunLoad> {
   const requestId = crypto.randomUUID();
   if (!isUuid(runId)) return { kind: "not_found" };
 
-  const base = process.env.API_INTERNAL_URL;
+  const base = apiBaseUrl();
   if (!base) return { kind: "error", requestId };
 
   const headers = new Headers({ accept: "application/json", "x-request-id": requestId });

@@ -11,7 +11,7 @@ function Dot({ state }: { state: "responded" | "failed" | "waiting" }) {
       : state === "failed"
         ? "rotate-45 bg-caution"
         : "rounded-full border-2 border-control";
-  return <span aria-hidden="true" className={`block size-3 ${shape}`} />;
+  return <span aria-hidden="true" data-partner-dot={state} className={`block size-3 ${shape}`} />;
 }
 
 /**
