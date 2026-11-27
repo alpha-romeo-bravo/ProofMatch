@@ -23,6 +23,8 @@ __all__ = [
     "AnswerBasis",
     "CancelReason",
     "CatalogRepository",
+    "ChunkHit",
+    "ChunkSearch",
     "Clock",
     "CreateResult",
     "DailyCapReached",
@@ -684,4 +686,38 @@ class Embedder(Protocol):
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """One unit-length vector per text, in order. Raises ``EmbedderUnavailable``."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkHit:
+    """One passage of a product document found by a search.
+
+    ``score`` ranks hits of the same search; it is not money and means nothing across searches.
+    """
+
+    chunk_id: UUID
+    product_version_id: UUID
+    document_title: str
+    heading: str
+    content: str
+    score: Decimal
+
+
+class ChunkSearch(Protocol):
+    """Finds passages of the documents of one product version, best first.
+
+    Passages of any other product version are never returned. Ties are ordered the same way
+    every time.
+    """
+
+    async def vector(
+        self, product_version_id: UUID, embedding: Sequence[float], k: int, *, embedding_model: str
+    ) -> list[ChunkHit]:
+        """The ``k`` passages nearest to ``embedding`` by exact cosine distance, among passages
+        embedded with ``embedding_model`` only."""
+        ...
+
+    async def keyword(self, product_version_id: UUID, query: str, k: int) -> list[ChunkHit]:
+        """The ``k`` passages that match ``query`` as web-search syntax, best match first."""
         ...

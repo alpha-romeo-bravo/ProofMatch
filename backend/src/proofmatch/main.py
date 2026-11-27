@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
+from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
@@ -25,6 +26,7 @@ from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import EmbedderUnavailable
 from proofmatch.application.readiness import NamedProbe
+from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
 from proofmatch.application.sweeper import Sweeper
 from proofmatch.config.settings import get_settings
@@ -106,3 +108,4 @@ app.state.run_executor = _executor
 app.state.event_bus = _bus
 app.state.llm = _llm
 app.state.embedder = _embedder
+app.state.retriever = Retriever(SqlChunkSearch(_engine), _embedder)
