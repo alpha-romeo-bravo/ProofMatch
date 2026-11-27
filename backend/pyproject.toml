@@ -99,6 +99,12 @@ source_modules = ["proofmatch.application"]
 forbidden_modules = ["sqlalchemy", "asyncpg", "redis", "httpx", "fastapi"]
 
 [[tool.importlinter.contracts]]
+name = "Domain and application import no numeric or embedding runtime"
+type = "forbidden"
+source_modules = ["proofmatch.domain", "proofmatch.application"]
+forbidden_modules = ["numpy", "fastembed", "onnxruntime"]
+
+[[tool.importlinter.contracts]]
 name = "API does not import adapters; only main wires them"
 type = "forbidden"
 source_modules = ["proofmatch.api"]

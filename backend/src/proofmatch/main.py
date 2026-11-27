@@ -9,9 +9,11 @@ from fastapi import FastAPI
 from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
+from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
+from proofmatch.adapters.llm import build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.adapters.stub_intent import StubIntentSource
@@ -19,6 +21,7 @@ from proofmatch.api.app import create_app
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.readiness import NamedProbe
+from proofmatch.application.spend import SpendGuard
 from proofmatch.application.sweeper import Sweeper
 from proofmatch.config.settings import get_settings
 from proofmatch.observability.logging import configure_logging
@@ -30,6 +33,13 @@ _redis = create_redis(_settings)
 _clock = SystemClock()
 _repository = SqlRunRepository(_engine)
 _gateway = HttpPartnerGateway(_settings)
+_llm = SpendGuard(
+    build_provider(_settings),
+    SqlLlmCallLog(_engine),
+    _clock,
+    call_cap=_settings.llm_daily_call_cap,
+    token_cap=_settings.llm_daily_token_cap,
+)
 _bus = InProcessEventBus()
 _executor = InProcessRunExecutor(
     RunOrchestrator(
@@ -79,3 +89,4 @@ app = create_app(
 app.state.run_repository = _repository
 app.state.run_executor = _executor
 app.state.event_bus = _bus
+app.state.llm = _llm

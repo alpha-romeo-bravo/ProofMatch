@@ -186,3 +186,76 @@ def test_partner_protection_values_are_validated(
 ) -> None:
     with pytest.raises(ValidationError):
         make_settings(**override)
+
+
+def test_model_provider_defaults(make_settings: SettingsFactory) -> None:
+    settings = make_settings()
+    assert settings.llm_provider == "fake"
+    assert settings.llm_model == "gemini-3.8-flash"
+    assert settings.judge_model == "gemini-3.8-flash"
+    assert settings.gemini_api_key is None
+    assert settings.llm_daily_call_cap == 50
+    assert settings.llm_daily_token_cap == 1_000_000
+    assert settings.llm_fake_faults == ""
+    assert settings.llm_cassette_dir.is_absolute()
+    assert settings.llm_cassette_dir.parts[-3:] == ("backend", "tests", "cassettes")
+
+
+def test_model_settings_read_their_environment_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROOFMATCH_ENV", "dev")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@db/x")
+    monkeypatch.setenv("REDIS_URL", "redis://cache:6379/1")
+    monkeypatch.setenv("PARTNER_SIM_URL", "http://sim:8100")
+    monkeypatch.setenv("SESSION_SECRET", "e" * 40)
+    monkeypatch.setenv("PROOFMATCH_LLM_PROVIDER", "replay")
+    monkeypatch.setenv("PROOFMATCH_LLM_MODEL", "model-a")
+    monkeypatch.setenv("PROOFMATCH_JUDGE_MODEL", "model-b")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("LLM_DAILY_CALL_CAP", "7")
+    monkeypatch.setenv("LLM_DAILY_TOKEN_CAP", "900")
+    monkeypatch.setenv("LLM_CASSETTE_DIR", "/tmp/cassettes")  # noqa: S108
+    monkeypatch.setenv("LLM_FAKE_FAULTS", '{"judge": "refused"}')
+
+    settings = Settings(_env_file=None)
+
+    assert settings.llm_provider == "replay"
+    assert settings.llm_model == "model-a"
+    assert settings.judge_model == "model-b"
+    assert settings.gemini_api_key is not None
+    assert settings.gemini_api_key.get_secret_value() == "test-key-not-real"
+    assert settings.llm_daily_call_cap == 7
+    assert settings.llm_daily_token_cap == 900
+    assert settings.llm_cassette_dir == Path("/tmp/cassettes")  # noqa: S108
+    assert settings.llm_fake_faults == '{"judge": "refused"}'
+
+
+def test_an_unknown_provider_is_rejected(make_settings: SettingsFactory) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(llm_provider="anthropic")
+
+
+@pytest.mark.parametrize("name", ["llm_daily_call_cap", "llm_daily_token_cap"])
+def test_caps_may_be_zero_but_not_negative(make_settings: SettingsFactory, name: str) -> None:
+    assert getattr(make_settings(**{name: 0}), name) == 0
+    with pytest.raises(ValidationError):
+        make_settings(**{name: -1})
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_the_live_provider_needs_a_key(make_settings: SettingsFactory, key: str | None) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        make_settings(llm_provider="gemini", gemini_api_key=key)
+    assert "gemini_api_key" in str(excinfo.value)
+
+
+def test_the_live_provider_accepts_a_key(make_settings: SettingsFactory) -> None:
+    settings = make_settings(llm_provider="gemini", gemini_api_key="test-key-not-real")
+    assert settings.llm_provider == "gemini"
+
+
+def test_the_model_key_is_never_shown(make_settings: SettingsFactory) -> None:
+    settings = make_settings(gemini_api_key="test-key-not-real")
+
+    assert "test-key-not-real" not in repr(settings)
+    assert "test-key-not-real" not in str(settings)
+    assert "test-key-not-real" not in settings.model_dump_json()

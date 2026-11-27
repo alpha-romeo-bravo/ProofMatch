@@ -23,11 +23,20 @@ __all__ = [
     "CatalogRepository",
     "Clock",
     "CreateResult",
+    "DailyCapReached",
     "EventBus",
     "ExclusionRecord",
     "IdempotencyConflict",
     "IntentResolution",
     "IntentSource",
+    "LLMError",
+    "LLMProvider",
+    "LLMPurpose",
+    "LLMRefused",
+    "LLMTruncated",
+    "LLMUnavailable",
+    "LlmCallLog",
+    "LlmCallRecord",
     "MatchPipeline",
     "NewEvent",
     "PartnerCallRecord",
@@ -48,6 +57,9 @@ __all__ = [
     "RunSnapshot",
     "StaleStatus",
     "StoredEvent",
+    "StructuredRequest",
+    "StructuredResult",
+    "UntrustedBlock",
 ]
 
 
@@ -448,3 +460,117 @@ class IntentSource(Protocol):
 
 class MatchPipeline(Protocol):
     async def run(self, ctx: RunContext) -> None: ...
+
+
+LLMPurpose = Literal["extract", "explain", "judge"]
+
+
+@dataclass(frozen=True, slots=True)
+class UntrustedBlock:
+    """Text the model must treat as data: a user message, a document or a partner payload."""
+
+    label: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredRequest:
+    """One request for a structured answer.
+
+    ``instructions`` and ``system`` are ours; every ``untrusted`` block is data, never
+    instructions. ``schema`` describes the answer. ``prompt_id`` names the prompt text the
+    request was built from (for example ``extract.v1``). ``run_id`` ties the call to a run for
+    accounting only: it does not influence the answer and is not part of a cassette key.
+    """
+
+    purpose: LLMPurpose
+    prompt_id: str
+    model: str
+    system: str
+    instructions: str
+    untrusted: Sequence[UntrustedBlock]
+    schema: Mapping[str, Any]
+    max_output_tokens: int
+    timeout_s: float
+    run_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredResult:
+    """A complete answer. ``data`` is unverified: callers validate it before use."""
+
+    data: Mapping[str, Any]
+    model: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    stop_reason: Literal["complete"]
+
+
+class LLMError(Exception):
+    """A model call did not produce a usable answer. ``code`` is what the call log records."""
+
+    code = "error"
+
+
+class LLMUnavailable(LLMError):
+    """The model could not be reached or did not answer in time."""
+
+    code = "unavailable"
+
+    def __init__(self, message: str = "", *, retryable: bool) -> None:
+        super().__init__(message or "the model is unavailable")
+        self.retryable = retryable
+
+
+class LLMRefused(LLMError):
+    """The model declined to answer."""
+
+    code = "refused"
+
+
+class LLMTruncated(LLMError):
+    """The answer was cut off before it was complete."""
+
+    code = "truncated"
+
+
+class DailyCapReached(LLMError):
+    """Today's call or token allowance is used up; no call was made."""
+
+    code = "daily_cap_reached"
+
+
+class LLMProvider(Protocol):
+    async def generate(self, request: StructuredRequest) -> StructuredResult:
+        """Answer ``request``. Raises only ``LLMError`` subclasses for model-side failures."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class LlmCallRecord:
+    """The accounting row of one model call. It holds counts and codes, never any text."""
+
+    purpose: LLMPurpose
+    model: str
+    prompt_version: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    stop_reason: str | None
+    error_code: str | None
+    run_id: UUID | None
+    created_at: datetime
+
+
+class LlmCallLog(Protocol):
+    async def totals_since(self, start: datetime) -> tuple[int, int]:
+        """Calls and tokens (input plus output) recorded at or after ``start``.
+
+        Attempts refused for a reached cap were never sent and are not counted.
+        """
+        ...
+
+    async def record(self, call: LlmCallRecord) -> None:
+        """Append one row."""
+        ...

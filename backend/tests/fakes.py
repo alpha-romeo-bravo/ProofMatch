@@ -6,16 +6,20 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from proofmatch.application.ports import (
     CreateResult,
     IdempotencyConflict,
+    LlmCallRecord,
     NewEvent,
     RunNotFound,
     RunRecords,
     RunSnapshot,
     StaleStatus,
     StoredEvent,
+    StructuredRequest,
+    UntrustedBlock,
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent
@@ -339,3 +343,45 @@ class InMemoryRunRepository:
             updated_at=now,
             completed_at=now if is_terminal(row.status) else None,
         )
+
+
+class InMemoryLlmCallLog:
+    """Keeps the model-call rows in a list, counting them like the SQL log does."""
+
+    def __init__(self) -> None:
+        self.rows: list[LlmCallRecord] = []
+        self.fail_record: Exception | None = None
+        self.fail_totals: Exception | None = None
+
+    async def totals_since(self, start: datetime) -> tuple[int, int]:
+        if self.fail_totals is not None:
+            raise self.fail_totals
+        sent = [
+            row
+            for row in self.rows
+            if row.created_at >= start and row.error_code != "daily_cap_reached"
+        ]
+        return len(sent), sum(row.input_tokens + row.output_tokens for row in sent)
+
+    async def record(self, call: LlmCallRecord) -> None:
+        if self.fail_record is not None:
+            raise self.fail_record
+        self.rows.append(call)
+
+
+def make_llm_request(**overrides: Any) -> StructuredRequest:
+    """A model request with synthetic text; override any field."""
+    values: dict[str, Any] = {
+        "purpose": "extract",
+        "prompt_id": "extract.v1",
+        "model": "test-model",
+        "system": "Answer with JSON only.",
+        "instructions": "Read the message between the markers.",
+        "untrusted": (UntrustedBlock(label="message", text="I need $12,000 for a car."),),
+        "schema": {"type": "object", "properties": {"amount": {"type": "string"}}},
+        "max_output_tokens": 256,
+        "timeout_s": 5.0,
+        "run_id": None,
+    }
+    values.update(overrides)
+    return StructuredRequest(**values)

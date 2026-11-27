@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 
 __all__ = [
     "exclusions",
+    "llm_calls",
     "loan_products",
     "metadata",
     "partner_calls",
@@ -189,4 +190,23 @@ exclusions = Table(
     Column("run_id", UUID(as_uuid=True), primary_key=True),
     Column("product_version_id", UUID(as_uuid=True), primary_key=True),
     Column("reason_codes", ARRAY(Text), nullable=False),
+)
+
+llm_calls = Table(
+    "llm_calls",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("run_id", UUID(as_uuid=True)),
+    Column("purpose", Text, nullable=False),
+    Column("model", Text, nullable=False),
+    Column("prompt_version", Text, nullable=False),
+    Column("input_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("output_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("cache_read_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("cache_write_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("latency_ms", Integer, nullable=False),
+    Column("stop_reason", Text),
+    Column("cost_usd", Numeric(10, 6), nullable=False, server_default=text("0")),
+    Column("error_code", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
 )
