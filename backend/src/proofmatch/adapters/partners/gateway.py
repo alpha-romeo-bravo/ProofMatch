@@ -3,11 +3,12 @@
 Protections, in the order they apply to one call:
 
 * a per-partner circuit breaker refuses the call at once while the partner is known to be down;
-* a shared limit bounds how many requests are in flight;
+* a per-partner limit bounds how many requests are in flight to that partner;
 * each attempt has a timeout, never longer than what is left of the call's deadline;
 * one retry (configurable) on a connection error, timeout or HTTP 5xx, after a short random
   pause, and only when what is left of the deadline still fits a full timeout;
-* the body is read with a size cap and parsed strictly (see ``schemas``).
+* the body must arrive unencoded, is read with a size cap and is parsed strictly (see
+  ``schemas``).
 
 A partner fault never raises. Nothing from a rejected answer is logged: only the partner key,
 the reason, the latency and the number of attempts.
@@ -44,6 +45,7 @@ from proofmatch.domain.intent import Intent
 __all__ = ["HttpPartnerGateway"]
 
 _REQUEST_ID_HEADER: Final = "X-Request-ID"
+_NO_ENCODING: Final = "identity"
 _JITTER_MIN_S: Final = 0.05
 _JITTER_MAX_S: Final = 0.25
 
@@ -100,7 +102,7 @@ class HttpPartnerGateway:
         self._retries = settings.partner_retries
         self._breaker_failures = settings.breaker_failures
         self._breaker_open_s = settings.breaker_open_s
-        self._slots = asyncio.Semaphore(settings.partner_concurrency)
+        self._concurrency = settings.partner_concurrency
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=settings.partner_sim_url,
@@ -111,6 +113,7 @@ class HttpPartnerGateway:
         self._rng = rng
         self._monotonic = monotonic
         self._breakers: dict[str, CircuitBreaker] = {}
+        self._slots: dict[str, asyncio.Semaphore] = {}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -126,6 +129,13 @@ class HttpPartnerGateway:
             )
             self._breakers[partner_key] = breaker
         return breaker
+
+    def _slots_for(self, partner_key: str) -> asyncio.Semaphore:
+        slots = self._slots.get(partner_key)
+        if slots is None:
+            slots = asyncio.Semaphore(self._concurrency)
+            self._slots[partner_key] = slots
+        return slots
 
     async def request_quotes(
         self,
@@ -184,9 +194,10 @@ class HttpPartnerGateway:
         started: float,
         deadline_at: float,
     ) -> PartnerResult:
+        slots = self._slots_for(partner_key)
         try:
             async with asyncio.timeout(max(deadline_at - self._monotonic(), 0.0)):
-                await self._slots.acquire()
+                await slots.acquire()
         except TimeoutError:
             return self._fail(partner_key, "timeout", started, 0)
 
@@ -223,7 +234,7 @@ class HttpPartnerGateway:
                         continue
                 return self._fail(partner_key, outcome.reason, started, attempts)
         finally:
-            self._slots.release()
+            slots.release()
 
     async def _attempt(
         self,
@@ -238,7 +249,10 @@ class HttpPartnerGateway:
             async with (
                 asyncio.timeout(timeout_s),
                 self._client.stream(
-                    "POST", url, json=payload, headers={_REQUEST_ID_HEADER: request_id}
+                    "POST",
+                    url,
+                    json=payload,
+                    headers={_REQUEST_ID_HEADER: request_id, "Accept-Encoding": _NO_ENCODING},
                 ) as response,
             ):
                 status = response.status_code
@@ -246,11 +260,18 @@ class HttpPartnerGateway:
                     return _Failure("unavailable", transient=True)
                 if status != 200:
                     return _Failure("unavailable", transient=False)
+                encoding = response.headers.get("content-encoding")
+                if encoding is not None and encoding.strip().lower() != _NO_ENCODING:
+                    return _Failure("malformed_response", transient=False)
                 body = await self._read_capped(response)
         except (TimeoutError, httpx.TimeoutException):
             return _Failure("timeout", transient=True)
         except httpx.TransportError:
             return _Failure("unavailable", transient=True)
+        except httpx.DecodingError:
+            return _Failure("malformed_response", transient=False)
+        except httpx.HTTPError:
+            return _Failure("unavailable", transient=False)
 
         if body is None:
             return _Failure("malformed_response", transient=False)

@@ -164,7 +164,7 @@ def test_partner_protection_defaults(make_settings: SettingsFactory) -> None:
     assert settings.partner_retries == 1
     assert settings.breaker_failures == 5
     assert settings.breaker_open_s == 30.0
-    assert settings.partner_concurrency == 6
+    assert settings.partner_concurrency == 8
 
 
 @pytest.mark.parametrize(

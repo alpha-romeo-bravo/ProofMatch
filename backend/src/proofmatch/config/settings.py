@@ -61,8 +61,8 @@ class Settings(BaseSettings):
     breaker_failures: int = Field(default=5, ge=1)
     #: Seconds a partner's breaker stays open before one probe call is allowed.
     breaker_open_s: float = Field(default=30.0, gt=0)
-    #: Most partner requests in flight at once.
-    partner_concurrency: int = Field(default=6, ge=1)
+    #: Most requests in flight to one partner at once (each partner has its own limit).
+    partner_concurrency: int = Field(default=8, ge=1)
     #: Seconds between sweeps that fail runs a dead process left in progress.
     sweep_interval_s: float = Field(default=15.0, gt=0)
 

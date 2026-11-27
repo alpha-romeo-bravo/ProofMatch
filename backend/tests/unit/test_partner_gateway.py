@@ -1,6 +1,7 @@
 """The partner gateway against scripted partners (no network, no real waiting)."""
 
 import asyncio
+import gzip
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from decimal import Decimal
@@ -444,6 +445,115 @@ async def test_rejected_payload_is_not_logged(
     }  # fmt: skip
 
 
+# --- content encoding ----------------------------------------------------------------------
+
+
+def _corrupt_gzip(_: httpx.Request) -> httpx.Response:
+    """A body that claims to be gzip and is not; it fails only when it is read."""
+    return httpx.Response(
+        200, stream=httpx.ByteStream(b"definitely not gzip"), headers={"content-encoding": "gzip"}
+    )
+
+
+async def test_requests_ask_for_an_unencoded_body(rig: Callable[..., Rig]) -> None:
+    gateway = rig()
+    await gateway.call()
+
+    (request,) = gateway.script.requests
+    assert request.headers["accept-encoding"] == "identity"
+
+
+async def test_an_encoded_body_is_malformed_and_not_retried(rig: Callable[..., Rig]) -> None:
+    packed = gzip.compress(json.dumps(_body([_quote(FIRST), _quote(SECOND)])).encode())
+    gateway = rig(httpx.Response(200, content=packed, headers={"content-encoding": "gzip"}))
+    result = await gateway.call()
+
+    assert isinstance(result, PartnerFailed)
+    assert result.reason == "malformed_response"
+    assert result.attempts == 1
+    assert len(gateway.script.requests) == 1
+
+
+async def test_an_encoded_body_is_never_read(rig: Callable[..., Rig]) -> None:
+    class Unreadable(httpx.AsyncByteStream):
+        def __init__(self) -> None:
+            self.opened = False
+
+        async def __aiter__(self) -> Any:
+            self.opened = True
+            yield b"x"
+
+    stream = Unreadable()
+    result = await rig(
+        httpx.Response(200, stream=stream, headers={"content-encoding": "br"})
+    ).call()
+
+    assert isinstance(result, PartnerFailed)
+    assert result.reason == "malformed_response"
+    assert not stream.opened
+
+
+@pytest.mark.parametrize("value", ["identity", " Identity ", "IDENTITY"])
+async def test_an_identity_content_encoding_is_accepted(
+    rig: Callable[..., Rig], value: str
+) -> None:
+    body = json.dumps(_body([_quote(FIRST), _quote(SECOND)])).encode()
+    gateway = rig(httpx.Response(200, content=body, headers={"content-encoding": value}))
+    result = await gateway.call()
+
+    assert isinstance(result, PartnerQuoted)
+
+
+async def test_a_corrupt_encoded_body_is_malformed_without_raising(
+    rig: Callable[..., Rig],
+) -> None:
+    gateway = rig(_corrupt_gzip)
+    result = await gateway.call()
+
+    assert isinstance(result, PartnerFailed)
+    assert result.reason == "malformed_response"
+    assert result.attempts == 1
+
+
+async def test_a_decoding_error_is_malformed_and_logs_nothing_from_the_body(
+    rig: Callable[..., Rig], log_capture: LogCapture
+) -> None:
+    gateway = rig(httpx.DecodingError(INJECTION))
+    result = await gateway.call()
+
+    assert isinstance(result, PartnerFailed)
+    assert result.reason == "malformed_response"
+    assert result.attempts == 1
+    assert INJECTION not in log_capture.text
+
+
+async def test_any_other_http_error_is_unavailable_and_not_retried(
+    rig: Callable[..., Rig],
+) -> None:
+    gateway = rig(httpx.TooManyRedirects("loop"))
+    result = await gateway.call()
+
+    assert isinstance(result, PartnerFailed)
+    assert result.reason == "unavailable"
+    assert result.attempts == 1
+    assert len(gateway.script.requests) == 1
+
+
+async def test_corrupt_encoded_bodies_trip_the_breaker(rig: Callable[..., Rig]) -> None:
+    gateway = rig(_corrupt_gzip)
+    for _ in range(5):
+        failed = await gateway.call()
+        assert isinstance(failed, PartnerFailed)
+        assert failed.reason == "malformed_response"
+    sent = len(gateway.script.requests)
+
+    skipped = await gateway.call()
+
+    assert isinstance(skipped, PartnerFailed)
+    assert skipped.reason == "circuit_open"
+    assert len(gateway.script.requests) == sent
+
+
 # --- timeouts, retries, deadline -----------------------------------------------------------
 
 
@@ -647,6 +757,24 @@ async def test_deadline_spent_waiting_for_a_slot_is_a_timeout_without_a_call(
     assert waiting.reason == "timeout"
     assert waiting.attempts == 0
     assert len(gateway.script.requests) == 1
+
+
+async def test_each_partner_has_its_own_slots(rig: Callable[..., Rig]) -> None:
+    async def by_partner(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith(f"/partners/{PARTNER}/"):
+            await asyncio.Event().wait()
+        return _ok(_body([_quote(OTHER_PRODUCTS[0])], OTHER_PARTNER))
+
+    gateway = rig(by_partner, partner_concurrency=1, partner_timeout_s=0.5, partner_deadline_s=0.5)
+    holder = asyncio.create_task(gateway.call(deadline=0.3))
+    await asyncio.sleep(0.01)
+    other = await gateway.call(OTHER_PRODUCTS[:1], partner_key=OTHER_PARTNER, deadline=0.05)
+    holder.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
+    assert isinstance(other, PartnerQuoted)
+    assert other.attempts == 1
 
 
 # --- circuit breaker -----------------------------------------------------------------------

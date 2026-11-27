@@ -74,10 +74,6 @@ function projectsFor(prefix: "dev" | "container"): Project[] {
 export default defineConfig({
   testDir: "tests/e2e",
   fullyParallel: true,
-  // Lenders are asked through one shared pool of six requests, and each simulated
-  // lender takes up to 1.25 s to answer. More searches than this at once queue
-  // past the fan-out deadline and would show lenders as not replying.
-  workers: 3,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
