@@ -7,6 +7,7 @@ import pytest
 
 from proofmatch.adapters.llm import build_provider
 from proofmatch.adapters.llm.fake import FakeLLMProvider
+from proofmatch.adapters.llm.gemini import GeminiProvider
 from proofmatch.adapters.llm.replay import ReplayLLMProvider
 from proofmatch.application.ports import LLMRefused
 from proofmatch.config.settings import Settings
@@ -41,8 +42,12 @@ def test_bad_fault_settings_stop_the_start(make_settings: SettingsFactory) -> No
         build_provider(make_settings(llm_fake_faults='{"extract": "explode"}'))
 
 
-def test_the_live_provider_is_not_available(make_settings: SettingsFactory) -> None:
+def test_gemini_builds_the_live_provider(make_settings: SettingsFactory) -> None:
     settings = make_settings(llm_provider="gemini", gemini_api_key="test-key-not-real")
 
-    with pytest.raises(RuntimeError, match="the gemini provider is not available in this build"):
-        build_provider(settings)
+    assert isinstance(build_provider(settings), GeminiProvider)
+
+
+def test_gemini_without_a_key_stops_the_start(make_settings: SettingsFactory) -> None:
+    with pytest.raises(ValueError, match="gemini_api_key is required"):
+        make_settings(llm_provider="gemini")

@@ -10,12 +10,26 @@ x-api-image: &api-image
     context: .
     dockerfile: infra/api.Dockerfile
 
+x-service-environment: &service-environment
+  DATABASE_URL: postgresql+asyncpg://proofmatch:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/proofmatch
+  REDIS_URL: redis://redis:6379/0
+  PARTNER_SIM_URL: http://partner-sim:8100
+
+# Only the api service may hold the model key. Every other service that reads .env gets these
+# values on top, so a key in .env stays out of it. They also keep the live provider unselected
+# there, because choosing it without a key would stop that service at start.
+x-no-model-key: &no-model-key
+  GEMINI_API_KEY: ""
+  PROOFMATCH_LLM_PROVIDER: fake
+
 x-api-env: &api-env
   env_file: .env
+  environment: *service-environment
+
+x-keyless-env: &keyless-env
+  env_file: .env
   environment:
-    DATABASE_URL: postgresql+asyncpg://proofmatch:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/proofmatch
-    REDIS_URL: redis://redis:6379/0
-    PARTNER_SIM_URL: http://partner-sim:8100
+    <<: [*service-environment, *no-model-key]
 
 services:
   db:
@@ -47,7 +61,7 @@ services:
       retries: 12
 
   migrate:
-    <<: [*api-image, *api-env]
+    <<: [*api-image, *keyless-env]
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
@@ -55,7 +69,7 @@ services:
     restart: "no"
 
   seed:
-    <<: [*api-image, *api-env]
+    <<: [*api-image, *keyless-env]
     command: ["python", "-m", "proofmatch.seed"]
     depends_on:
       migrate:
@@ -85,13 +99,14 @@ services:
       start_period: 10s
 
   partner-sim:
-    <<: [*api-image, *api-env]
+    <<: [*api-image, *keyless-env]
     command: ["uvicorn", "partner_sim.app:app", "--host", "0.0.0.0", "--port", "8100"]
     # JSON object keyed by partner key, for example {"saltmarrow": {"latency_ms": 3000}}.
     # The default staggers the replies by 200 ms so a search streams in one lender at a time;
     # an empty value makes every partner answer at once. The value is fixed here (it is not
     # read from .env) because Compose cannot hold a JSON default inside a variable expression.
     environment:
+      <<: *no-model-key
       PARTNER_SIM_FAULTS: '{"brindlewick":{"latency_ms":250},"saltmarrow":{"latency_ms":450},"fernhollow":{"latency_ms":650},"cindergale":{"latency_ms":850},"mossquill":{"latency_ms":1050},"larkspindle":{"latency_ms":1250}}'
     ports:
       - "127.0.0.1:8100:8100"

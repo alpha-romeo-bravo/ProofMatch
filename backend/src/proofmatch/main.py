@@ -15,7 +15,7 @@ from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.embeddings import build_embedder
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
-from proofmatch.adapters.llm import build_provider
+from proofmatch.adapters.llm import GeminiProvider, build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.adapters.stub_intent import StubIntentSource
@@ -38,8 +38,9 @@ _repository = SqlRunRepository(_engine)
 _gateway = HttpPartnerGateway(_settings)
 _embedder = build_embedder(_settings)
 _log = structlog.get_logger(__name__)
+_provider = build_provider(_settings)
 _llm = SpendGuard(
-    build_provider(_settings),
+    _provider,
     SqlLlmCallLog(_engine),
     _clock,
     call_cap=_settings.llm_daily_call_cap,
@@ -84,6 +85,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await sweeping
         await _executor.shutdown(_SHUTDOWN_GRACE_S)
         await _gateway.aclose()
+        if isinstance(_provider, GeminiProvider):
+            await _provider.aclose()
         await _redis.aclose()
         await _engine.dispose()
 

@@ -36,8 +36,11 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration'"
-markers = ["integration: needs the Compose Postgres and Redis"]
+addopts = "-m 'not integration and not live'"
+markers = [
+    "integration: needs the Compose Postgres and Redis",
+    "live: calls the real model service; run only on purpose with -m live",
+]
 
 [tool.ruff]
 line-length = 100
