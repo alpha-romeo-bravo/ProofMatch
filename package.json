@@ -14,6 +14,7 @@
     "test": "uv --directory backend run pytest && pnpm --dir web test",
     "test:integration": "uv --directory backend run pytest -m integration",
     "e2e": "pnpm --dir web exec playwright test",
+    "e2e:drills": "node scripts/drills.mjs",
     "migrate": "uv --directory backend run alembic upgrade head",
     "seed": "uv --directory backend run python -m proofmatch.seed",
     "gen:api": "uv --directory backend run python -m proofmatch.api.export_openapi ../web/src/lib/api/openapi.json && pnpm --dir web exec openapi-typescript src/lib/api/openapi.json -o src/lib/api/schema.d.ts",

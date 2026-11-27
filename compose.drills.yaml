@@ -1,0 +1,12 @@
+# Failure drills. Layer this over compose.yaml:
+#   docker compose -f compose.yaml -f compose.drills.yaml up -d --wait
+# One lender (cindergale) answers after the fan-out deadline, and the sweeper
+# runs every two seconds so an interrupted search is failed quickly.
+
+services:
+  partner-sim:
+    environment:
+      PARTNER_SIM_FAULTS: '{"brindlewick":{"latency_ms":250},"saltmarrow":{"latency_ms":450},"fernhollow":{"latency_ms":650},"cindergale":{"latency_ms":6000},"mossquill":{"latency_ms":1050},"larkspindle":{"latency_ms":1250}}'
+  api:
+    environment:
+      SWEEP_INTERVAL_S: "2"

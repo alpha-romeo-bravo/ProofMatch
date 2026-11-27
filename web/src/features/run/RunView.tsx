@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import type { RunSnapshot, RunStatus } from "@/lib/api/types";
 import { IntentChips } from "./IntentChips";
 import { PartnerProgress } from "./PartnerProgress";
+import { reasonTexts } from "./reasonText";
 import { isTerminalStatus } from "./runReducer";
 import { useRunEvents } from "./useRunEvents";
 
@@ -26,6 +27,19 @@ function degradedText(reasons: readonly string[]): string {
     return "Some lenders did not reply, so these results may be incomplete.";
   }
   return "Some checks were skipped, so these results may be incomplete.";
+}
+
+const NO_REASONS_TEXT = "Lenders that could serve you did not make an offer.";
+
+function failureText(code: string | undefined): string {
+  switch (code) {
+    case "partners_unavailable":
+      return "None of the lenders replied. This is usually brief, so try again in a moment.";
+    case "interrupted":
+      return "This search was interrupted before it finished. Start it again to see your offers.";
+    default:
+      return "Something went wrong on our side. Start a new search to try again.";
+  }
 }
 
 function offersReadyText(count: number): string {
@@ -61,6 +75,7 @@ export function RunView({
   const failed = state.status === "FAILED";
   const cancelled = state.status === "CANCELLED";
   const quoting = !BEFORE_QUOTES.includes(state.status) || Object.keys(state.partners).length > 0;
+  const noMatchReasons = reasonTexts(state.noMatch?.reasonCodes ?? []);
   const workingText = WORKING_TEXT[state.status];
 
   return (
@@ -74,7 +89,9 @@ export function RunView({
 
       {!finished && workingText ? <p className="text-sm text-muted">{workingText}</p> : null}
 
-      {quoting && !cancelled ? <PartnerProgress partners={state.partners} /> : null}
+      {quoting && !cancelled ? (
+        <PartnerProgress contacted={state.contacted} partners={state.partners} />
+      ) : null}
 
       {state.degradedReasons.length > 0 ? (
         <p className="rounded-control bg-caution-tint px-4 py-3 text-sm text-caution">
@@ -85,15 +102,13 @@ export function RunView({
       {failed ? (
         <div role="alert" className="flex flex-col gap-3 rounded-card bg-danger-tint p-5">
           <h2 className="text-xl font-medium text-danger">This search did not finish</h2>
-          <p className="text-base text-ink">
-            Something went wrong on our side. Start a new search to try again.
-          </p>
+          <p className="text-base text-ink">{failureText(state.failure?.code)}</p>
           <p className="text-sm text-ink">
             Request id <code className="font-mono">{requestId}</code>
           </p>
           <div>
             <Button asChild>
-              <Link href="/">Try again</Link>
+              <Link href="/">{state.failure?.retryable ? "Try again" : "Start a new search"}</Link>
             </Button>
           </div>
         </div>
@@ -129,9 +144,18 @@ export function RunView({
       ) : finished && !failed && !cancelled ? (
         <div className="flex flex-col gap-3">
           <h2 className="text-xl font-medium text-ink">No offers matched</h2>
-          <p className="text-base text-muted">
-            Try a different amount, or start a new search with more detail.
-          </p>
+          {noMatchReasons.length > 0 ? (
+            <>
+              <p className="text-base text-muted">Lenders could not offer a loan because:</p>
+              <ul className="flex list-disc flex-col gap-1 pl-5 text-base text-ink">
+                {noMatchReasons.map((text) => (
+                  <li key={text}>{text}</li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="text-base text-muted">{NO_REASONS_TEXT}</p>
+          )}
           <div>
             <Button asChild>
               <Link href="/">Start a new search</Link>

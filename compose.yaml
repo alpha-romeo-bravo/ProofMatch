@@ -88,9 +88,11 @@ services:
     <<: [*api-image, *api-env]
     command: ["uvicorn", "partner_sim.app:app", "--host", "0.0.0.0", "--port", "8100"]
     # JSON object keyed by partner key, for example {"saltmarrow": {"latency_ms": 3000}}.
-    # Empty means every partner behaves normally.
+    # The default staggers the replies by 200 ms so a search streams in one lender at a time;
+    # an empty value makes every partner answer at once. The value is fixed here (it is not
+    # read from .env) because Compose cannot hold a JSON default inside a variable expression.
     environment:
-      PARTNER_SIM_FAULTS: ${PARTNER_SIM_FAULTS:-}
+      PARTNER_SIM_FAULTS: '{"brindlewick":{"latency_ms":250},"saltmarrow":{"latency_ms":450},"fernhollow":{"latency_ms":650},"cindergale":{"latency_ms":850},"mossquill":{"latency_ms":1050},"larkspindle":{"latency_ms":1250}}'
     ports:
       - "127.0.0.1:8100:8100"
     healthcheck:

@@ -18,7 +18,7 @@ function offer(rank: number): OfferSummary {
     quote_id: `quote-${rank}`,
     rank,
     partner_key: `demo-${rank}`,
-    partner_display_name: `Demo lender ${rank}`,
+    partner_display_name: `Test lender ${rank}`,
     monthly_payment_cents: 33214,
     total_cost_cents: 1195704,
     net_received_cents: 1000000,
@@ -49,14 +49,37 @@ const events = {
     type: "partner.responded",
     run_id: RUN_ID,
     at: AT,
-    data: { partner_key: key, display_name: `Demo ${key}`, latency_ms: 120 },
+    data: { partner_key: key, display_name: `Lender ${key}`, latency_ms: 120 },
   }),
   failed: (seq: number, key: string): RunEvent => ({
     seq,
     type: "partner.failed",
     run_id: RUN_ID,
     at: AT,
-    data: { partner_key: key, display_name: `Demo ${key}`, reason_code: "timeout" },
+    data: { partner_key: key, display_name: `Lender ${key}`, reason_code: "timeout" },
+  }),
+  contacted: (seq: number, keys: string[]): RunEvent => ({
+    seq,
+    type: "partners.contacted",
+    run_id: RUN_ID,
+    at: AT,
+    data: { partners: keys.map((key) => ({ partner_key: key, display_name: `Lender ${key}` })) },
+  }),
+  noMatch: (seq: number, codes: string[] | null): RunEvent => ({
+    seq,
+    type: "run.completed",
+    run_id: RUN_ID,
+    at: AT,
+    data: {
+      status: "COMPLETED",
+      degraded_reasons: [],
+      no_match:
+        codes === null
+          ? null
+          : {
+              reason_counts: codes.map((code, index) => ({ reason_code: code, count: index + 1 })),
+            },
+    },
   }),
   ranked: (seq: number): RunEvent => ({
     seq,
@@ -92,9 +115,11 @@ describe("initialRunState", () => {
       status: "RECEIVED",
       lastSeq: 0,
       intent: [],
+      contacted: null,
       partners: {},
       offers: [],
       degradedReasons: [],
+      noMatch: null,
     });
   });
 });
@@ -115,7 +140,7 @@ describe("runReducer", () => {
     const state = replay([events.responded(1, "a")]);
     expect(state.partners.a).toEqual({
       partnerKey: "a",
-      displayName: "Demo a",
+      displayName: "Lender a",
       outcome: "responded",
       latencyMs: 120,
     });
@@ -125,7 +150,7 @@ describe("runReducer", () => {
     const state = replay([events.failed(1, "b")]);
     expect(state.partners.b).toEqual({
       partnerKey: "b",
-      displayName: "Demo b",
+      displayName: "Lender b",
       outcome: "failed",
       reasonCode: "timeout",
     });
@@ -141,6 +166,32 @@ describe("runReducer", () => {
     expect(state.status).toBe("COMPLETED_DEGRADED");
     expect(isTerminalStatus(state.status)).toBe(true);
     expect(state.degradedReasons).toEqual(["partner_unavailable"]);
+  });
+
+  it("partners.contacted records who was asked, in order", () => {
+    const state = replay([events.contacted(1, ["b", "a"])]);
+    expect(state.contacted).toEqual([
+      { partnerKey: "b", displayName: "Lender b" },
+      { partnerKey: "a", displayName: "Lender a" },
+    ]);
+  });
+
+  it("partners.contacted with no partners is an empty list, not null", () => {
+    expect(replay([events.contacted(1, [])]).contacted).toEqual([]);
+  });
+
+  it("run.completed with no_match keeps the reason codes in API order and drops the counts", () => {
+    const state = replay([events.noMatch(1, ["state", "amount"])]);
+    expect(state.noMatch).toEqual({ reasonCodes: ["state", "amount"] });
+  });
+
+  it("run.completed with an empty no_match gives no reason codes", () => {
+    expect(replay([events.noMatch(1, [])]).noMatch).toEqual({ reasonCodes: [] });
+  });
+
+  it("run.completed without no_match leaves noMatch null", () => {
+    expect(replay([events.completed(1)]).noMatch).toBeNull();
+    expect(replay([events.noMatch(1, null)]).noMatch).toBeNull();
   });
 
   it("run.failed sets the failed status and the failure", () => {
