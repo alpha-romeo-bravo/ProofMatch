@@ -229,6 +229,32 @@ def test_model_settings_read_their_environment_names(monkeypatch: pytest.MonkeyP
     assert settings.llm_fake_faults == '{"judge": "refused"}'
 
 
+def test_embedder_defaults_to_the_local_model(make_settings: SettingsFactory) -> None:
+    settings = make_settings()
+    assert settings.embedder == "fastembed"
+    assert settings.embedder_cache_dir is None
+
+
+def test_embedder_settings_read_their_environment_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROOFMATCH_ENV", "dev")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@db/x")
+    monkeypatch.setenv("REDIS_URL", "redis://cache:6379/1")
+    monkeypatch.setenv("PARTNER_SIM_URL", "http://sim:8100")
+    monkeypatch.setenv("SESSION_SECRET", "e" * 40)
+    monkeypatch.setenv("PROOFMATCH_EMBEDDER", "fake")
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", "/opt/models")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedder == "fake"
+    assert settings.embedder_cache_dir == Path("/opt/models")
+
+
+def test_an_unknown_embedder_is_rejected(make_settings: SettingsFactory) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(embedder="other")
+
+
 def test_an_unknown_provider_is_rejected(make_settings: SettingsFactory) -> None:
     with pytest.raises(ValidationError):
         make_settings(llm_provider="anthropic")

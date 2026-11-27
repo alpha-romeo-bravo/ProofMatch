@@ -24,6 +24,8 @@ __all__ = [
     "Clock",
     "CreateResult",
     "DailyCapReached",
+    "Embedder",
+    "EmbedderUnavailable",
     "EventBus",
     "ExclusionRecord",
     "IdempotencyConflict",
@@ -573,4 +575,24 @@ class LlmCallLog(Protocol):
 
     async def record(self, call: LlmCallRecord) -> None:
         """Append one row."""
+        ...
+
+
+class EmbedderUnavailable(Exception):
+    """The embedding model could not be loaded or did not produce vectors.
+
+    The message never carries any of the text that was being embedded.
+    """
+
+
+class Embedder(Protocol):
+    """Turns text into vectors of a fixed length whose dot product measures similarity."""
+
+    @property
+    def model_id(self) -> str:
+        """Names the model; vectors from different models must not be compared."""
+        ...
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """One unit-length vector per text, in order. Raises ``EmbedderUnavailable``."""
         ...

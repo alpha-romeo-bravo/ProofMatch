@@ -4,10 +4,12 @@ The schema itself is created by migrations; these definitions only describe
 it so queries can be built without writing SQL by hand.
 """
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Computed,
     DateTime,
     Integer,
     MetaData,
@@ -16,9 +18,11 @@ from sqlalchemy import (
     Text,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 
 __all__ = [
+    "EMBEDDING_DIMENSIONS",
+    "document_chunks",
     "exclusions",
     "llm_calls",
     "loan_products",
@@ -33,6 +37,9 @@ __all__ = [
     "runs",
     "sessions",
 ]
+
+#: Length of every stored embedding; the column type and the models must agree on it.
+EMBEDDING_DIMENSIONS = 384
 
 metadata = MetaData()
 
@@ -134,6 +141,28 @@ product_documents = Table(
     Column("content_hash", Text, nullable=False),
     Column("tags", ARRAY(Text), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+document_chunks = Table(
+    "document_chunks",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("document_id", UUID(as_uuid=True), nullable=False),
+    Column("product_version_id", UUID(as_uuid=True), nullable=False),
+    Column("ordinal", Integer, nullable=False),
+    Column("heading", Text, nullable=False, server_default=text("''")),
+    Column("content", Text, nullable=False),
+    Column("char_start", Integer, nullable=False),
+    Column("char_end", Integer, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("embedding", Vector(EMBEDDING_DIMENSIONS), nullable=False),
+    Column("embedding_model", Text, nullable=False),
+    Column(
+        "tsv",
+        TSVECTOR,
+        Computed("to_tsvector('english', heading || ' ' || content)", persisted=True),
+    ),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
 )
 
 partner_calls = Table(

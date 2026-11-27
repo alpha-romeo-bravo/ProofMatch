@@ -1,6 +1,7 @@
 """Seed the catalog: ``python -m proofmatch.seed [--url DATABASE_URL]``.
 
-Idempotent: rows that already exist are left alone, so a second run inserts nothing.
+Idempotent: rows that already exist are left alone, so a second run inserts nothing. Every
+document is also split into chunks, and each chunk is embedded and stored.
 """
 
 import argparse
@@ -10,7 +11,10 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from proofmatch.adapters.embeddings import build_embedder
+from proofmatch.application.ports import EmbedderUnavailable
 from proofmatch.config.settings import get_settings
+from proofmatch.seed.chunks import ingest_chunks
 from proofmatch.seed.generator import DEFAULT_SEED, generate_catalog
 from proofmatch.seed.loader import load_catalog
 
@@ -22,6 +26,7 @@ async def _seed(url: str, seed: int) -> None:
     engine = create_async_engine(url, connect_args={"timeout": _CONNECT_TIMEOUT_S})
     try:
         counts = await load_catalog(engine, catalog)
+        chunk_counts = await ingest_chunks(engine, catalog, build_embedder(get_settings()))
     finally:
         await engine.dispose()
     print(f"catalog version {catalog.version} (seed {catalog.seed})")
@@ -30,6 +35,7 @@ async def _seed(url: str, seed: int) -> None:
     print(f"versions inserted:  {counts.versions} of {len(catalog.products)}")
     total_documents = sum(len(product.documents) for product in catalog.products)
     print(f"documents inserted: {counts.documents} of {total_documents}")
+    print(f"chunks inserted: {chunk_counts.inserted} of {chunk_counts.total}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -38,7 +44,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="generator seed")
     arguments = parser.parse_args(argv)
     url = arguments.url or get_settings().database_url
-    asyncio.run(_seed(url, arguments.seed))
+    try:
+        asyncio.run(_seed(url, arguments.seed))
+    except EmbedderUnavailable as error:
+        print(f"seed failed: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

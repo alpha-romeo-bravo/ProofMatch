@@ -97,6 +97,15 @@ class Settings(BaseSettings):
     #: Faults the fake provider injects, as JSON of purpose to fault. Empty means none.
     llm_fake_faults: str = ""
 
+    #: Which embedder turns text into vectors: the local model or a hash-based stand-in.
+    embedder: Literal["fastembed", "fake"] = Field(
+        default="fastembed", validation_alias=AliasChoices("PROOFMATCH_EMBEDDER", "embedder")
+    )
+    #: Where the embedding model files are kept. Unset means the library's own default.
+    embedder_cache_dir: Path | None = Field(
+        default=None, validation_alias=AliasChoices("FASTEMBED_CACHE_PATH", "embedder_cache_dir")
+    )
+
     @model_validator(mode="after")
     def _deadline_covers_one_timeout(self) -> "Settings":
         if self.partner_deadline_s < self.partner_timeout_s:

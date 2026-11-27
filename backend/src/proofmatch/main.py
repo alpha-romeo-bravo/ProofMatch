@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
+import structlog
 from fastapi import FastAPI
 
 from proofmatch.adapters.clock import SystemClock
@@ -11,6 +12,7 @@ from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
+from proofmatch.adapters.embeddings import build_embedder
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
 from proofmatch.adapters.llm import build_provider
@@ -20,6 +22,7 @@ from proofmatch.adapters.stub_intent import StubIntentSource
 from proofmatch.api.app import create_app
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
+from proofmatch.application.ports import EmbedderUnavailable
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.application.spend import SpendGuard
 from proofmatch.application.sweeper import Sweeper
@@ -33,6 +36,8 @@ _redis = create_redis(_settings)
 _clock = SystemClock()
 _repository = SqlRunRepository(_engine)
 _gateway = HttpPartnerGateway(_settings)
+_embedder = build_embedder(_settings)
+_log = structlog.get_logger(__name__)
 _llm = SpendGuard(
     build_provider(_settings),
     SqlLlmCallLog(_engine),
@@ -65,6 +70,11 @@ _SHUTDOWN_GRACE_S = 5.0
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    try:
+        await _embedder.load()
+    except EmbedderUnavailable:
+        # Not fatal: the model is loaded again on first use, and readiness shows degraded.
+        _log.warning("embedder.load_failed")
     sweeping = asyncio.create_task(_sweeper.run_forever())
     try:
         yield
@@ -83,6 +93,7 @@ app = create_app(
     [
         NamedProbe(name="database", probe=PostgresProbe(_engine), critical=True),
         NamedProbe(name="redis", probe=RedisProbe(_redis), critical=False),
+        NamedProbe(name="embedder", probe=_embedder, critical=False),
     ],
     lifespan=_lifespan,
 )
@@ -90,3 +101,4 @@ app.state.run_repository = _repository
 app.state.run_executor = _executor
 app.state.event_bus = _bus
 app.state.llm = _llm
+app.state.embedder = _embedder
