@@ -426,6 +426,46 @@ export interface components {
             /** Reason Code */
             reason_code: string;
         };
+        /** RedactionAppliedData */
+        RedactionAppliedData: {
+            /** Types */
+            types: components["schemas"]["RedactionCount"][];
+        };
+        /** RedactionAppliedEvent */
+        RedactionAppliedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["RedactionAppliedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "redaction.applied";
+        };
+        /**
+         * RedactionCount
+         * @description How many values of one type were masked. The values themselves are never reported.
+         */
+        RedactionCount: {
+            /** Count */
+            count: number;
+            type: components["schemas"]["RedactionType"];
+        };
+        /**
+         * RedactionType
+         * @enum {string}
+         */
+        RedactionType: "ssn" | "card" | "bank_account" | "routing" | "email" | "phone" | "dob" | "address" | "name";
         /** RunCompletedData */
         RunCompletedData: {
             /** Degraded Reasons */
@@ -458,7 +498,7 @@ export interface components {
              */
             type: "run.completed";
         };
-        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
+        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
         /** RunFailedData */
         RunFailedData: {
             /** Code */
@@ -492,7 +532,7 @@ export interface components {
             /** Degraded Reasons */
             degraded_reasons: string[];
             /** Events */
-            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
             /**
              * Run Id
              * Format: uuid

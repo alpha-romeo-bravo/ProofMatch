@@ -15,6 +15,7 @@ from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import MatchStatus
 from proofmatch.domain.intent import Intent
 from proofmatch.domain.loan_math import LoanFigures
+from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
@@ -169,10 +170,14 @@ class RunRepository(Protocol):
         idempotency_key: str,
         request_hash: str,
         intent: Intent | None = None,
+        redaction: Redaction | None = None,
     ) -> CreateResult:
         """Create a run in ``RECEIVED`` with its first event, or return the existing one.
 
         A structured ``intent`` is stored with the run; a run created from a message has none.
+        The ``redaction`` of a message is stored with the run: its text and its counts. When
+        any value was masked, a ``redaction.applied`` event follows the first event. The
+        raw message is never passed to the repository.
 
         The same key with the same hash returns the existing run with
         ``created=False``. The same key with a different hash raises

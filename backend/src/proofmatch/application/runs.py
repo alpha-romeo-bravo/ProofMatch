@@ -24,6 +24,7 @@ from proofmatch.application.ports import (
     StoredEvent,
 )
 from proofmatch.domain.intent import Intent, intent_to_plain
+from proofmatch.domain.redaction import Redaction, redact
 from proofmatch.domain.run_state import RunStatus, is_terminal
 
 __all__ = [
@@ -106,7 +107,7 @@ def _keyed_hash(secret: str, payload: dict[str, Any]) -> str:
 def compute_request_hash(secret: str, message: str) -> str:
     """Keyed hash of the request, so a replay can be told from a different request.
 
-    The message is hashed and then discarded; it is never stored.
+    The raw message is hashed and then discarded; only its redacted text is stored.
     """
     return _keyed_hash(secret, {"message": message})
 
@@ -174,13 +175,16 @@ class RunService:
         if (message is None) == (intent is None):
             raise InvalidRunRequest
         key = validate_idempotency_key(idempotency_key)
+        redaction: Redaction | None = None
         if intent is not None:
             request_hash = compute_intent_hash(self._secret, intent)
         else:
             assert message is not None  # noqa: S101
             request_hash = compute_request_hash(self._secret, validate_message(message))
+            # What is stored and read later is the redacted text; the raw message stays here.
+            redaction = redact(message)
         await self._repository.ensure_session(session_id)
-        result = await self._repository.create_run(session_id, key, request_hash, intent)
+        result = await self._repository.create_run(session_id, key, request_hash, intent, redaction)
         if result.created:
             # A replay of an earlier request must not start the work a second time.
             self._executor.submit(result.run.run_id)

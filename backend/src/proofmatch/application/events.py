@@ -22,6 +22,7 @@ from pydantic import (
     WithJsonSchema,
 )
 
+from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
@@ -43,6 +44,9 @@ __all__ = [
     "PartnersContactedData",
     "PartnersContactedEvent",
     "ReasonCount",
+    "RedactionAppliedData",
+    "RedactionAppliedEvent",
+    "RedactionCount",
     "RunCompletedData",
     "RunCompletedEvent",
     "RunEvent",
@@ -177,6 +181,17 @@ class RunFailedData(_Model):
     retryable: bool
 
 
+class RedactionCount(_Model):
+    """How many values of one type were masked. The values themselves are never reported."""
+
+    type: RedactionType
+    count: Annotated[int, Field(strict=True, ge=1)]
+
+
+class RedactionAppliedData(_Model):
+    types: list[RedactionCount]
+
+
 class _Envelope(_Model):
     seq: Annotated[int, Field(strict=True, ge=1)]
     run_id: UUID
@@ -186,6 +201,11 @@ class _Envelope(_Model):
 class RunStatusEvent(_Envelope):
     type: Literal["run.status"]
     data: RunStatusData
+
+
+class RedactionAppliedEvent(_Envelope):
+    type: Literal["redaction.applied"]
+    data: RedactionAppliedData
 
 
 class IntentParsedEvent(_Envelope):
@@ -225,6 +245,7 @@ class RunFailedEvent(_Envelope):
 
 RunEvent = Annotated[
     RunStatusEvent
+    | RedactionAppliedEvent
     | IntentParsedEvent
     | PartnersContactedEvent
     | PartnerRespondedEvent

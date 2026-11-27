@@ -19,6 +19,7 @@ from proofmatch.application.ports import (
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
@@ -111,6 +112,7 @@ class _Row:
     lease_expires_at: datetime | None = None
     updated_at: datetime = EPOCH
     intent: Intent | None = None
+    redaction: Redaction | None = None
     events: list[StoredEvent] = field(default_factory=list)
     records: list[RunRecords] = field(default_factory=list)
 
@@ -132,6 +134,7 @@ class InMemoryRunRepository:
         idempotency_key: str,
         request_hash: str,
         intent: Intent | None = None,
+        redaction: Redaction | None = None,
     ) -> CreateResult:
         for row in self._rows.values():
             if row.session_id == session_id and row.key == idempotency_key:
@@ -144,6 +147,7 @@ class InMemoryRunRepository:
             idempotency_key,
             request_hash,
             intent=intent,
+            redaction=redaction,
             updated_at=self._clock.now(),
         )
         row.events.append(
@@ -154,6 +158,12 @@ class InMemoryRunRepository:
                 NewEvent(type="run.status", data={"status": "RECEIVED"}),
             )
         )
+        if redaction is not None and redaction.counts:
+            types = [
+                {"type": kind.value, "count": redaction.counts[kind]}
+                for kind in sorted(redaction.counts)
+            ]
+            self._append(row, [NewEvent(type="redaction.applied", data={"types": types})])
         self._rows[row.run_id] = row
         return CreateResult(created=True, run=self._snapshot(row))
 
@@ -263,6 +273,9 @@ class InMemoryRunRepository:
         return True
 
     # Inspection helpers for tests.
+    def redaction_of(self, run_id: uuid.UUID) -> Redaction | None:
+        return self._row(run_id).redaction
+
     def status_of(self, run_id: uuid.UUID) -> RunStatus:
         return self._row(run_id).status
 
@@ -277,6 +290,13 @@ class InMemoryRunRepository:
 
     def types_of(self, run_id: uuid.UUID) -> list[str]:
         return [event.type for event in self._row(run_id).events]
+
+    def request_hash_of(self, session_id: uuid.UUID, key: str) -> str:
+        return next(
+            row.request_hash
+            for row in self._rows.values()
+            if row.session_id == session_id and row.key == key
+        )
 
     def events_of(self, run_id: uuid.UUID) -> list[StoredEvent]:
         return list(self._row(run_id).events)

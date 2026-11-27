@@ -752,6 +752,95 @@
         "title": "ReasonCount",
         "type": "object"
       },
+      "RedactionAppliedData": {
+        "additionalProperties": false,
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/RedactionCount"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "title": "RedactionAppliedData",
+        "type": "object"
+      },
+      "RedactionAppliedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/RedactionAppliedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "redaction.applied",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "RedactionAppliedEvent",
+        "type": "object"
+      },
+      "RedactionCount": {
+        "additionalProperties": false,
+        "description": "How many values of one type were masked. The values themselves are never reported.",
+        "properties": {
+          "count": {
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/RedactionType"
+          }
+        },
+        "required": [
+          "type",
+          "count"
+        ],
+        "title": "RedactionCount",
+        "type": "object"
+      },
+      "RedactionType": {
+        "enum": [
+          "ssn",
+          "card",
+          "bank_account",
+          "routing",
+          "email",
+          "phone",
+          "dob",
+          "address",
+          "name"
+        ],
+        "title": "RedactionType",
+        "type": "string"
+      },
       "RunCompletedData": {
         "additionalProperties": false,
         "properties": {
@@ -833,6 +922,7 @@
             "partner.failed": "#/components/schemas/PartnerFailedEvent",
             "partner.responded": "#/components/schemas/PartnerRespondedEvent",
             "partners.contacted": "#/components/schemas/PartnersContactedEvent",
+            "redaction.applied": "#/components/schemas/RedactionAppliedEvent",
             "run.completed": "#/components/schemas/RunCompletedEvent",
             "run.failed": "#/components/schemas/RunFailedEvent",
             "run.status": "#/components/schemas/RunStatusEvent"
@@ -842,6 +932,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/RunStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RedactionAppliedEvent"
           },
           {
             "$ref": "#/components/schemas/IntentParsedEvent"
@@ -940,6 +1033,7 @@
                   "partner.failed": "#/components/schemas/PartnerFailedEvent",
                   "partner.responded": "#/components/schemas/PartnerRespondedEvent",
                   "partners.contacted": "#/components/schemas/PartnersContactedEvent",
+                  "redaction.applied": "#/components/schemas/RedactionAppliedEvent",
                   "run.completed": "#/components/schemas/RunCompletedEvent",
                   "run.failed": "#/components/schemas/RunFailedEvent",
                   "run.status": "#/components/schemas/RunStatusEvent"
@@ -949,6 +1043,9 @@
               "oneOf": [
                 {
                   "$ref": "#/components/schemas/RunStatusEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/RedactionAppliedEvent"
                 },
                 {
                   "$ref": "#/components/schemas/IntentParsedEvent"

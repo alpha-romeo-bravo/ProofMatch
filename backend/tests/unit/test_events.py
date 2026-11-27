@@ -23,6 +23,9 @@ from proofmatch.application.events import (
     PartnerRespondedEvent,
     PartnersContactedData,
     PartnersContactedEvent,
+    RedactionAppliedData,
+    RedactionAppliedEvent,
+    RedactionCount,
     RunCompletedData,
     RunCompletedEvent,
     RunEvent,
@@ -33,6 +36,7 @@ from proofmatch.application.events import (
 )
 from proofmatch.application.ports import NewEvent
 from proofmatch.application.runs import normalise_event
+from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.run_state import RunStatus
 
 RUN_ID = uuid.UUID("0190f3a2-7b1c-7a55-8f3e-2d4c5b6a7e88")
@@ -103,6 +107,16 @@ ALL_EVENTS: list[Any] = [
         type="partners.contacted",
         data=PartnersContactedData(
             partners=[PartnerContact(partner_key="demo_a", display_name="Demo lender A")]
+        ),
+    ),
+    RedactionAppliedEvent(
+        **_envelope(2),
+        type="redaction.applied",
+        data=RedactionAppliedData(
+            types=[
+                RedactionCount(type=RedactionType.EMAIL, count=1),
+                RedactionCount(type=RedactionType.PHONE, count=2),
+            ]
         ),
     ),
 ]
@@ -310,3 +324,27 @@ def test_stored_payloads_leave_out_absent_optional_fields() -> None:
 
 def test_partners_contacted_may_be_empty() -> None:
     assert PartnersContactedData(partners=[]).partners == []
+
+
+def test_redaction_applied_carries_types_and_counts_only() -> None:
+    stored = normalise_event(
+        RUN_ID,
+        2,
+        AT,
+        NewEvent(type="redaction.applied", data={"types": [{"type": "phone", "count": 2}]}),
+    )
+    assert stored.data == {"types": [{"type": "phone", "count": 2}]}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"types": [{"type": "phone", "count": 0}]},
+        {"types": [{"type": "passport", "count": 1}]},
+        {"types": [{"type": "phone", "count": 1, "value": "512-555-0100"}]},
+        {"types": [{"type": "phone", "count": 1}], "text": "call me"},
+    ],
+)
+def test_redaction_applied_rejects_other_shapes(data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        normalise_event(RUN_ID, 2, AT, NewEvent(type="redaction.applied", data=data))

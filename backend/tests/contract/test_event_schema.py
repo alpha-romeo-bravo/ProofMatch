@@ -31,6 +31,7 @@ def test_run_event_is_a_discriminated_union_of_component_refs(
     assert run_event["discriminator"]["propertyName"] == "type"
     assert set(run_event["discriminator"]["mapping"]) == {
         "run.status",
+        "redaction.applied",
         "intent.parsed",
         "partners.contacted",
         "partner.responded",

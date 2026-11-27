@@ -64,6 +64,18 @@ class ExplodingPipeline:
         raise ValueError("private text 123-45-6789")
 
 
+class MessageEchoingPipeline:
+    """Fails with the stored message in the exception text, as a careless parser might."""
+
+    def __init__(self, repository: InMemoryRunRepository) -> None:
+        self._repository = repository
+
+    async def run(self, ctx: RunContext) -> None:
+        redaction = self._repository.redaction_of(ctx.run_id)
+        assert redaction is not None
+        raise ValueError(redaction.text)
+
+
 class PausedPipeline:
     """Moves to QUOTING and then waits until the test releases it."""
 
@@ -168,6 +180,24 @@ async def test_pipeline_exception_marks_failed_retryable(log_capture: LogCapture
     assert failures[0]["level"] == "error"
     assert "123-45-6789" not in log_capture.text
     assert "private text" not in log_capture.text
+
+
+async def test_a_failure_carrying_the_message_logs_no_message_text(
+    log_capture: LogCapture,
+) -> None:
+    message = "My name is Ana Diaz and I need 8k, zq-marker-4417, call 512-555-0100"
+    world = World(lambda _clock: ExplodingPipeline())
+    world.orchestrator._pipeline = MessageEchoingPipeline(world.repository)
+    service = RunService(world.repository, SECRET, RecordingExecutor(), world.bus)
+    created = await service.create(world.session_id, "idem-key-01", message)
+
+    await world.orchestrator.execute(created.run.run_id)
+
+    assert world.repository.status_of(created.run.run_id) is RunStatus.FAILED
+    failures = [r for r in log_capture.records if r["event"] == "run.execution_failed"]
+    assert [f["error_type"] for f in failures] == ["ValueError"]
+    for needle in ("zq-marker-4417", "Ana", "Diaz", "512-555-0100", "I need 8k", "[NAME]"):
+        assert needle not in log_capture.text
 
 
 async def test_lease_is_taken_renewed_and_released() -> None:

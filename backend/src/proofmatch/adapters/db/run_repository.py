@@ -30,6 +30,7 @@ from proofmatch.application.ports import (
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent, intent_from_plain, intent_to_plain
+from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 _TERMINAL_STATUSES = [status.value for status in RunStatus if is_terminal(status)]
@@ -90,6 +91,25 @@ async def _insert_events(connection: AsyncConnection, events: Sequence[StoredEve
             for event in events
         ],
     )
+
+
+def _summary(redaction: Redaction) -> dict[str, int]:
+    """Counts by type value; empty when nothing was masked."""
+    return {kind.value: count for kind, count in redaction.counts.items()}
+
+
+def _redaction_events(
+    run_id: UUID, now: datetime, redaction: Redaction | None
+) -> list[StoredEvent]:
+    """The ``redaction.applied`` event (seq 2) when anything was masked, else nothing."""
+    if redaction is None or not redaction.counts:
+        return []
+    types = [
+        {"type": kind.value, "count": redaction.counts[kind]} for kind in sorted(redaction.counts)
+    ]
+    return [
+        normalise_event(run_id, 2, now, NewEvent(type="redaction.applied", data={"types": types}))
+    ]
 
 
 def _abandoned(now: datetime, unleased_grace_s: float) -> ColumnElement[bool]:
@@ -243,6 +263,7 @@ class SqlRunRepository:
         idempotency_key: str,
         request_hash: str,
         intent: Intent | None = None,
+        redaction: Redaction | None = None,
     ) -> CreateResult:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
@@ -255,6 +276,8 @@ class SqlRunRepository:
                         idempotency_key=idempotency_key,
                         request_hash=request_hash,
                         intent=None if intent is None else intent_to_plain(intent),
+                        redacted_message=None if redaction is None else redaction.text,
+                        redaction_summary=None if redaction is None else _summary(redaction),
                         created_at=now,
                         updated_at=now,
                     )
@@ -271,7 +294,9 @@ class SqlRunRepository:
                     now,
                     NewEvent(type="run.status", data={"status": RunStatus.RECEIVED.value}),
                 )
-                await _insert_events(connection, [first])
+                await _insert_events(
+                    connection, [first, *_redaction_events(inserted.id, now, redaction)]
+                )
                 return CreateResult(created=True, run=_snapshot(inserted))
 
             existing = (
