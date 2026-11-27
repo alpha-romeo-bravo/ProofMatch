@@ -14,8 +14,10 @@ class RunIntentSource:
     """Implements ``IntentSource``.
 
     A structured intent posted with the run is used as it is and the model is never called.
-    A message run is read by the extractor. When the model cannot be used, or the run has
-    nothing to read, the draft is empty and every question is asked.
+    A run that waited for answers goes on from what it stored, which already holds the
+    answers; the model is not called again. Any other message run is read by the extractor.
+    When the model cannot be used, or the run has nothing to read, the draft is empty and
+    every question is asked.
     """
 
     def __init__(self, repository: RunRepository, extractor: Extractor) -> None:
@@ -26,6 +28,9 @@ class RunIntentSource:
         posted = await self._repository.stored_intent(run_id)
         if posted is not None:
             return IntentResolution("posted", IntentDraft.from_plain(intent_to_plain(posted)))
+        stored, reasons = await self._repository.waiting_state(run_id)
+        if stored is not None:
+            return IntentResolution("answered", stored, degraded_reasons=reasons)
         message = await self._repository.redacted_message(run_id)
         if message is None:
             return IntentResolution("guided", IntentDraft())

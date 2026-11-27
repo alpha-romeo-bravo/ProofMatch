@@ -12,7 +12,7 @@ field is present.
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Final, Self
@@ -380,6 +380,15 @@ class IntentDraft:
             if normalised not in US_STATES:
                 raise ValueError("state must be a two-letter US state or DC code")
             object.__setattr__(self, "state", normalised)
+
+    def with_answers(self, answers: Self) -> Self:
+        """This draft with every field ``answers`` gives replacing the one it holds."""
+        given = {
+            field.name: value
+            for field in fields(answers)
+            if (value := getattr(answers, field.name)) is not None
+        }
+        return replace(self, **given)
 
     def complete(self) -> Intent:
         """The finished intent. Raises ``ValueError`` naming what is still missing."""

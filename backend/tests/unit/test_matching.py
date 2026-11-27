@@ -13,6 +13,7 @@ from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import (
     IntentResolution,
+    NewEvent,
     PartnerFailed,
     PartnerInfo,
     PartnerQuoted,
@@ -654,3 +655,97 @@ async def test_a_term_that_cannot_be_priced_is_dropped_not_fatal() -> None:
     quotes = [q for r in harness.repository.records_of(run_id) for q in r.quotes]
     assert len(quotes) == 3
     assert harness.repository.status_of(run_id) is RunStatus.COMPLETED
+
+
+async def resume_in_parsing(harness: Harness, draft: IntentDraft) -> uuid.UUID:
+    """A run that waited for answers and was given them: in PARSING with nothing running."""
+    repository = harness.repository
+    run_id = (await repository.create_run(SESSION, "key-00002", "h" * 64)).run.run_id
+    for current, target in (
+        (RunStatus.RECEIVED, RunStatus.PARSING),
+        (RunStatus.PARSING, RunStatus.NEEDS_INPUT),
+        (RunStatus.NEEDS_INPUT, RunStatus.PARSING),
+    ):
+        event = NewEvent("run.status", {"status": target.value})
+        await repository.apply(run_id, current, target, [event])
+    await harness.orchestrator.execute(run_id)
+    return run_id
+
+
+def answered(draft: IntentDraft, reasons: tuple[str, ...] = ()) -> IntentResolution:
+    return IntentResolution("answered", draft, degraded_reasons=reasons)
+
+
+async def test_a_resumed_run_continues_from_parsing_without_parsing_twice() -> None:
+    harness = Harness(resolution=answered(IntentDraft.from_plain(intent_to_plain(INTENT))))
+    run_id = await resume_in_parsing(harness, IntentDraft())
+
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED
+    statuses = [
+        e.data["status"] for e in harness.repository.events_of(run_id) if e.type == "run.status"
+    ]
+    assert statuses == ["RECEIVED", "PARSING", "NEEDS_INPUT", "PARSING", "QUOTING", "RANKING"]
+    assert harness.repository.records_of(run_id)[0].intent == INTENT
+    assert len(harness.data_of(run_id, "offers.ranked")[0]["offers"]) == 3
+
+
+async def test_a_resumed_run_that_still_lacks_a_field_asks_for_what_remains() -> None:
+    draft = replace(IntentDraft.from_plain(intent_to_plain(INTENT)), state=None, purpose=None)
+    harness = Harness(resolution=answered(draft, ("model_unavailable",)))
+    run_id = await resume_in_parsing(harness, draft)
+
+    assert harness.repository.status_of(run_id) is RunStatus.NEEDS_INPUT
+    questions = harness.data_of(run_id, "input.requested")[0]["questions"]
+    assert [q["field"] for q in questions] == ["purpose", "state"]
+    assert harness.repository.degraded_reasons_of(run_id) == ("model_unavailable",)
+    assert harness.gateway.calls == []
+
+
+async def test_reasons_known_before_the_run_started_matching_are_kept_to_the_end() -> None:
+    draft = IntentDraft.from_plain(intent_to_plain(INTENT))
+    harness = Harness(resolution=answered(draft, ("model_unavailable",)))
+    run_id = await resume_in_parsing(harness, draft)
+
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED_DEGRADED
+    assert harness.repository.degraded_reasons_of(run_id) == ("model_unavailable",)
+    assert harness.data_of(run_id, "run.completed") == [
+        {"status": "COMPLETED_DEGRADED", "degraded_reasons": ["model_unavailable"]}
+    ]
+
+
+async def test_a_failed_partner_adds_its_reason_after_the_earlier_ones() -> None:
+    draft = IntentDraft.from_plain(intent_to_plain(INTENT))
+    harness = Harness(
+        resolution=answered(draft, ("model_unavailable",)),
+        gateway=FakeGateway({"gamma": failing()}),
+    )
+    run_id = await resume_in_parsing(harness, draft)
+
+    expected = ["model_unavailable", "partner_unavailable"]
+    assert list(harness.repository.degraded_reasons_of(run_id)) == expected
+    assert harness.data_of(run_id, "run.completed")[0]["degraded_reasons"] == expected
+
+
+async def test_a_reason_is_never_listed_twice() -> None:
+    draft = IntentDraft.from_plain(intent_to_plain(INTENT))
+    harness = Harness(
+        resolution=answered(draft, ("partner_unavailable",)),
+        gateway=FakeGateway({"gamma": failing()}),
+    )
+    run_id = await resume_in_parsing(harness, draft)
+
+    assert harness.repository.degraded_reasons_of(run_id) == ("partner_unavailable",)
+    assert harness.data_of(run_id, "run.completed")[0]["degraded_reasons"] == [
+        "partner_unavailable"
+    ]
+
+
+async def test_a_run_with_no_match_keeps_the_earlier_reasons_too() -> None:
+    draft = replace(IntentDraft.from_plain(intent_to_plain(INTENT)), state="AK")
+    harness = Harness(resolution=answered(draft, ("model_unavailable",)))
+    run_id = await resume_in_parsing(harness, draft)
+
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED_DEGRADED
+    completed = harness.data_of(run_id, "run.completed")[0]
+    assert completed["degraded_reasons"] == ["model_unavailable"]
+    assert "no_match" in completed

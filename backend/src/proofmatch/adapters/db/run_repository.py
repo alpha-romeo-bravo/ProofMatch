@@ -14,11 +14,13 @@ from proofmatch.adapters.db.tables import (
     partner_calls,
     quotes,
     rankings,
+    run_answers,
     run_events,
     runs,
     sessions,
 )
 from proofmatch.application.ports import (
+    AnswerBasis,
     CreateResult,
     IdempotencyConflict,
     NewEvent,
@@ -30,16 +32,20 @@ from proofmatch.application.ports import (
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent, intent_from_plain, intent_to_plain
+from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 _TERMINAL_STATUSES = [status.value for status in RunStatus if is_terminal(status)]
+#: Finished runs that can be edited into a child run.
+_EDITABLE_STATUSES = frozenset({RunStatus.COMPLETED, RunStatus.COMPLETED_DEGRADED})
 #: A run waiting for the user has no work in progress, so it is never swept.
 _NOT_SWEPT_STATUSES = [*_TERMINAL_STATUSES, RunStatus.NEEDS_INPUT.value]
 
 _SNAPSHOT_COLUMNS = (
     runs.c.id,
     runs.c.session_id,
+    runs.c.parent_run_id,
     runs.c.status,
     runs.c.request_hash,
     runs.c.degraded_reasons,
@@ -60,6 +66,7 @@ def _snapshot(row: Row[*tuple[Any, ...]]) -> RunSnapshot:
         created_at=row.created_at,
         updated_at=row.updated_at,
         completed_at=row.completed_at,
+        parent_run_id=row.parent_run_id,
     )
 
 
@@ -126,30 +133,63 @@ def _abandoned(now: datetime, unleased_grace_s: float) -> ColumnElement[bool]:
     )
 
 
-async def _lock_status(connection: AsyncConnection, run_id: UUID) -> RunStatus:
-    """Lock the run row and return its status.
+async def _lock_run(connection: AsyncConnection, run_id: UUID) -> Row[*tuple[Any, ...]]:
+    """Lock the run row and return what writers decide on: status, session and reasons.
 
     The row lock serialises writers, so seq allocation cannot race.
     """
     locked = (
-        await connection.execute(select(runs.c.status).where(runs.c.id == run_id).with_for_update())
+        await connection.execute(
+            select(runs.c.status, runs.c.session_id, runs.c.degraded_reasons)
+            .where(runs.c.id == run_id)
+            .with_for_update()
+        )
     ).first()
     if locked is None:
         raise RunNotFound
-    return RunStatus(locked.status)
+    return locked
 
 
-async def _append(
-    connection: AsyncConnection, run_id: UUID, events: Sequence[NewEvent], now: datetime
-) -> list[StoredEvent]:
-    """Validate and insert ``events`` after the run's last ``seq``. The row must be locked."""
-    last_seq = (
+async def _lock_status(connection: AsyncConnection, run_id: UUID) -> RunStatus:
+    """Lock the run row and return its status."""
+    return RunStatus((await _lock_run(connection, run_id)).status)
+
+
+async def _last_seq(connection: AsyncConnection, run_id: UUID) -> int:
+    last: int = (
         await connection.execute(
             select(func.coalesce(func.max(run_events.c.seq), 0)).where(
                 run_events.c.run_id == run_id
             )
         )
     ).scalar_one()
+    return last
+
+
+async def _stored_answer(
+    connection: AsyncConnection, run_id: UUID, idempotency_key: str, request_hash: str
+) -> UUID | None:
+    """The run an earlier answer with this key led to; a different request raises."""
+    found = (
+        await connection.execute(
+            select(run_answers.c.request_hash, run_answers.c.result_run_id).where(
+                run_answers.c.run_id == run_id, run_answers.c.idempotency_key == idempotency_key
+            )
+        )
+    ).first()
+    if found is None:
+        return None
+    if found.request_hash != request_hash:
+        raise IdempotencyConflict
+    result: UUID = found.result_run_id
+    return result
+
+
+async def _append(
+    connection: AsyncConnection, run_id: UUID, events: Sequence[NewEvent], now: datetime
+) -> list[StoredEvent]:
+    """Validate and insert ``events`` after the run's last ``seq``. The row must be locked."""
+    last_seq = await _last_seq(connection, run_id)
     stored = [
         normalise_event(run_id, last_seq + offset, now, event)
         for offset, event in enumerate(events, start=1)
@@ -337,7 +377,8 @@ class SqlRunRepository:
     ) -> list[StoredEvent]:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
-            actual = await _lock_status(connection, run_id)
+            locked = await _lock_run(connection, run_id)
+            actual = RunStatus(locked.status)
             if actual is not expected:
                 raise StaleStatus(expected, actual)
             transition(actual, target)
@@ -347,7 +388,10 @@ class SqlRunRepository:
             if is_terminal(target):
                 changes["completed_at"] = now
             if degraded_reasons:
-                changes["degraded_reasons"] = list(degraded_reasons)
+                # Reasons already on the run stay, in the order they were found.
+                changes["degraded_reasons"] = list(
+                    dict.fromkeys([*locked.degraded_reasons, *degraded_reasons])
+                )
             if error_code is not None:
                 changes["error_code"] = error_code
             await connection.execute(update(runs).where(runs.c.id == run_id).values(**changes))
@@ -390,6 +434,163 @@ class SqlRunRepository:
             raise RunNotFound
         message: str | None = row.redacted_message
         return message
+
+    async def waiting_state(self, run_id: UUID) -> tuple[IntentDraft | None, tuple[str, ...]]:
+        async with self._engine.connect() as connection:
+            row = (
+                await connection.execute(
+                    select(runs.c.partial_intent, runs.c.degraded_reasons).where(
+                        runs.c.id == run_id
+                    )
+                )
+            ).first()
+        if row is None:
+            raise RunNotFound
+        partial = None if row.partial_intent is None else IntentDraft.from_plain(row.partial_intent)
+        return partial, tuple(row.degraded_reasons)
+
+    async def answer_basis(self, session_id: UUID, run_id: UUID) -> AnswerBasis | None:
+        last_seq = (
+            select(func.coalesce(func.max(run_events.c.seq), 0))
+            .where(run_events.c.run_id == runs.c.id)
+            .scalar_subquery()
+        )
+        # One statement, so the status, the stored intents and the version agree.
+        async with self._engine.connect() as connection:
+            row = (
+                await connection.execute(
+                    select(
+                        runs.c.status,
+                        runs.c.intent,
+                        runs.c.partial_intent,
+                        last_seq.label("last_seq"),
+                    ).where(runs.c.id == run_id, runs.c.session_id == session_id)
+                )
+            ).first()
+        if row is None:
+            return None
+        return AnswerBasis(
+            status=RunStatus(row.status),
+            last_seq=row.last_seq,
+            partial_intent=None
+            if row.partial_intent is None
+            else IntentDraft.from_plain(row.partial_intent),
+            intent=None if row.intent is None else intent_from_plain(row.intent),
+        )
+
+    async def answer_replay(
+        self, run_id: UUID, idempotency_key: str, request_hash: str
+    ) -> UUID | None:
+        async with self._engine.connect() as connection:
+            return await _stored_answer(connection, run_id, idempotency_key, request_hash)
+
+    async def resume_with_answers(
+        self,
+        run_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        expected_seq: int,
+        merged: IntentDraft,
+    ) -> tuple[UUID, bool]:
+        now = datetime.now(UTC)
+        async with self._engine.begin() as connection:
+            actual = await _lock_status(connection, run_id)
+            earlier = await _stored_answer(connection, run_id, idempotency_key, request_hash)
+            if earlier is not None:
+                return earlier, False
+            if actual is not RunStatus.NEEDS_INPUT or await _last_seq(connection, run_id) != (
+                expected_seq
+            ):
+                raise StaleStatus(RunStatus.NEEDS_INPUT, actual)
+            transition(actual, RunStatus.PARSING)
+            await _append(
+                connection,
+                run_id,
+                [NewEvent(type="run.status", data={"status": RunStatus.PARSING.value})],
+                now,
+            )
+            await connection.execute(
+                update(runs)
+                .where(runs.c.id == run_id)
+                .values(
+                    status=RunStatus.PARSING.value,
+                    partial_intent=merged.to_plain(),
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                insert(run_answers).values(
+                    run_id=run_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    result_run_id=run_id,
+                    created_at=now,
+                )
+            )
+        return run_id, True
+
+    async def create_child_run(
+        self,
+        parent_id: UUID,
+        session_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent_hash: str,
+        expected_seq: int,
+        intent: Intent,
+    ) -> tuple[UUID, bool]:
+        now = datetime.now(UTC)
+        async with self._engine.begin() as connection:
+            locked = await _lock_run(connection, parent_id)
+            if locked.session_id != session_id:
+                raise RunNotFound
+            actual = RunStatus(locked.status)
+            earlier = await _stored_answer(connection, parent_id, idempotency_key, request_hash)
+            if earlier is not None:
+                return earlier, False
+            if actual not in _EDITABLE_STATUSES or await _last_seq(connection, parent_id) != (
+                expected_seq
+            ):
+                raise StaleStatus(RunStatus.COMPLETED, actual)
+            child = (
+                await connection.execute(
+                    insert(runs)
+                    .values(
+                        session_id=session_id,
+                        parent_run_id=parent_id,
+                        status=RunStatus.RECEIVED.value,
+                        idempotency_key=idempotency_key,
+                        request_hash=intent_hash,
+                        intent=intent_to_plain(intent),
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=[runs.c.session_id, runs.c.idempotency_key]
+                    )
+                    .returning(runs.c.id)
+                )
+            ).first()
+            if child is None:
+                # The session already used this key for another run.
+                raise IdempotencyConflict
+            await _append(
+                connection,
+                child.id,
+                [NewEvent(type="run.status", data={"status": RunStatus.RECEIVED.value})],
+                now,
+            )
+            await connection.execute(
+                insert(run_answers).values(
+                    run_id=parent_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    result_run_id=child.id,
+                    created_at=now,
+                )
+            )
+        result: UUID = child.id
+        return result, True
 
     async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
         async with self._engine.connect() as connection:

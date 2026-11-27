@@ -1,6 +1,5 @@
 """Message runs through the API: read by the (fake) model, checked, and matched or asked."""
 
-import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -10,7 +9,7 @@ import pytest
 
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.application.ports import RunNotFound
-from tests.integration.flow import SETTLED, Stack, events_of, run_to_end, scalar
+from tests.integration.flow import Stack, events_of, run_to_end, scalar, waiting_run
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -31,24 +30,6 @@ POSTED: dict[str, object] = {
     "state": "TX",
 }
 SIX_FIELDS = ["amount", "purpose", "credit_band", "annual_income", "employment", "state"]
-
-
-async def released(stack: Stack, run_id: str) -> None:
-    """Wait for the executor to let go of the run's lease."""
-    async with asyncio.timeout(5):
-        while True:
-            held = await scalar(
-                stack.engine, "SELECT lease_owner IS NOT NULL FROM runs WHERE id = :id", id=run_id
-            )
-            if not held:
-                return
-            await asyncio.sleep(0.02)
-
-
-async def waiting_run(stack: Stack, message: str) -> dict[str, Any]:
-    snapshot = await run_to_end(stack, {"message": message}, stop_at=SETTLED)
-    await released(stack, snapshot["run_id"])
-    return snapshot
 
 
 async def test_a_complete_message_is_read_and_matched(build_stack: Callable[..., Any]) -> None:

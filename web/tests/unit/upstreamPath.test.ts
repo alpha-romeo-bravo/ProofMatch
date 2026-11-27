@@ -9,6 +9,7 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["runs", id])).toBe(`/v1/runs/${id}`);
     expect(upstreamPath("GET", ["runs", id, "events"])).toBe(`/v1/runs/${id}/events`);
     expect(upstreamPath("POST", ["runs", id, "cancel"])).toBe(`/v1/runs/${id}/cancel`);
+    expect(upstreamPath("POST", ["runs", id, "answers"])).toBe(`/v1/runs/${id}/answers`);
   });
 
   it("rejects methods a route does not accept", () => {
@@ -16,6 +17,9 @@ describe("upstreamPath", () => {
     expect(upstreamPath("POST", ["runs", id])).toBeNull();
     expect(upstreamPath("POST", ["runs", id, "events"])).toBeNull();
     expect(upstreamPath("GET", ["runs", id, "cancel"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "answers"])).toBeNull();
+    expect(upstreamPath("PUT", ["runs", id, "answers"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", "answers"])).toBeNull();
   });
 
   it("rejects everything else", () => {
@@ -24,6 +28,7 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["docs"])).toBeNull();
     expect(upstreamPath("GET", ["openapi.json"])).toBeNull();
     expect(upstreamPath("GET", ["runs", id, "events", "extra"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", id, "answers", "extra"])).toBeNull();
     expect(upstreamPath("GET", ["v1", "runs"])).toBeNull();
   });
 
@@ -32,5 +37,6 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["runs", ".."])).toBeNull();
     expect(upstreamPath("GET", ["runs", `${id}/../x`])).toBeNull();
     expect(upstreamPath("GET", ["runs", "%2e%2e"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", "not-a-uuid", "answers"])).toBeNull();
   });
 });

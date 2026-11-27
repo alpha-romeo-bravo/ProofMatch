@@ -20,6 +20,7 @@ from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
+    "AnswerBasis",
     "CancelReason",
     "CatalogRepository",
     "Clock",
@@ -112,6 +113,21 @@ class RunSnapshot:
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    parent_run_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerBasis:
+    """What a run looked like when it was read to decide what an answer does to it.
+
+    ``last_seq`` is the run's version: every change to a run appends events, so a write that
+    names the ``last_seq`` it read can only succeed if nothing touched the run since.
+    """
+
+    status: RunStatus
+    last_seq: int
+    partial_intent: IntentDraft | None
+    intent: Intent | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +264,60 @@ class RunRepository(Protocol):
 
     async def redacted_message(self, run_id: UUID) -> str | None:
         """The redacted message the run was created from, or ``None`` for a structured run."""
+        ...
+
+    async def waiting_state(self, run_id: UUID) -> tuple[IntentDraft | None, tuple[str, ...]]:
+        """What the run stored while it waited for answers: the partial intent (``None`` when it
+        never waited) and the degraded reasons recorded so far. Raises ``RunNotFound``."""
+        ...
+
+    async def answer_basis(self, session_id: UUID, run_id: UUID) -> AnswerBasis | None:
+        """The run as one consistent read, or ``None`` when it does not exist or belongs to
+        another session."""
+        ...
+
+    async def answer_replay(
+        self, run_id: UUID, idempotency_key: str, request_hash: str
+    ) -> UUID | None:
+        """The run an earlier answer with this key led to, or ``None`` when the key is new for
+        ``run_id``. The same key with a different hash raises ``IdempotencyConflict``."""
+        ...
+
+    async def resume_with_answers(
+        self,
+        run_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        expected_seq: int,
+        merged: IntentDraft,
+    ) -> tuple[UUID, bool]:
+        """Move a run waiting in ``NEEDS_INPUT`` back to ``PARSING`` with ``merged`` as its
+        partial intent, atomically. Returns ``(run_id, created)``.
+
+        On the locked row, a stored answer with this key is returned with ``created=False``
+        (a different hash raises ``IdempotencyConflict``); otherwise ``StaleStatus`` is raised
+        when the status is not ``NEEDS_INPUT`` or the last event is not ``expected_seq``.
+        """
+        ...
+
+    async def create_child_run(
+        self,
+        parent_id: UUID,
+        session_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent_hash: str,
+        expected_seq: int,
+        intent: Intent,
+    ) -> tuple[UUID, bool]:
+        """Start a run in ``RECEIVED`` from ``intent`` as the child of a finished run,
+        atomically. Returns ``(child_id, created)``.
+
+        ``request_hash`` identifies the answers; ``intent_hash`` is what the child's own
+        request hash is. Replay and staleness are decided as in ``resume_with_answers``, with
+        ``COMPLETED`` and ``COMPLETED_DEGRADED`` as the statuses that may be edited. A key the
+        session already used for another run raises ``IdempotencyConflict``.
+        """
         ...
 
     async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
@@ -453,7 +523,7 @@ class RunContext(Protocol):
         ...
 
 
-IntentSourceName = Literal["posted", "extracted", "guided"]
+IntentSourceName = Literal["posted", "extracted", "guided", "answered"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,9 +531,10 @@ class IntentResolution:
     """What is known of a run's intent and where it came from.
 
     ``posted`` is the structured intent sent with the run, ``extracted`` is read from the
-    message, ``guided`` means nothing could be read and every question must be asked.
-    ``dropped`` counts fields the reader proposed that failed their checks.
-    ``degraded_reasons`` are recorded on the run when it has to wait for answers.
+    message, ``guided`` means nothing could be read and every question must be asked, and
+    ``answered`` is what a waiting run held plus the answers it was given. ``dropped`` counts
+    fields the reader proposed that failed their checks. ``degraded_reasons`` are the reasons
+    already known for the run; they stay on it through to the end.
     """
 
     source: IntentSourceName

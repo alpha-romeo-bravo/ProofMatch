@@ -71,3 +71,22 @@ def events_of(snapshot: dict[str, Any], event_type: str) -> list[dict[str, Any]]
 async def scalar(engine: AsyncEngine, sql: str, **params: Any) -> Any:
     async with engine.connect() as connection:
         return (await connection.execute(text(sql), params)).scalar_one()
+
+
+async def released(stack: Stack, run_id: str) -> None:
+    """Wait for the executor to let go of the run's lease."""
+    async with asyncio.timeout(5):
+        while True:
+            held = await scalar(
+                stack.engine, "SELECT lease_owner IS NOT NULL FROM runs WHERE id = :id", id=run_id
+            )
+            if not held:
+                return
+            await asyncio.sleep(0.02)
+
+
+async def waiting_run(stack: Stack, message: str) -> dict[str, Any]:
+    """Create a message run and wait until it asks for input and has let go of the run."""
+    snapshot = await run_to_end(stack, {"message": message}, stop_at=SETTLED)
+    await released(stack, snapshot["run_id"])
+    return snapshot

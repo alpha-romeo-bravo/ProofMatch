@@ -1,6 +1,150 @@
 {
   "components": {
     "schemas": {
+      "AnswersBody": {
+        "additionalProperties": false,
+        "description": "What a person answered. Keys are the names the questions use; money is whole cents.\n\nEvery field may be left out or ``null``, meaning not given, but at least one must be given.\nThe bounds are those of a request that gives the whole intent at once.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "annual_income": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annual Income"
+          },
+          "credit_band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_debt_apr": {
+            "anyOf": [
+              {
+                "examples": [
+                  "15.605"
+                ],
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Debt Apr"
+          },
+          "employment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Employment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_monthly_payment": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Monthly Payment"
+          },
+          "monthly_debt": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Debt"
+          },
+          "preferred_term": {
+            "anyOf": [
+              {
+                "maximum": 600.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Term"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Purpose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 2,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "title": "AnswersBody",
+        "type": "object"
+      },
+      "AnswersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "$ref": "#/components/schemas/AnswersBody"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "AnswersRequest",
+        "type": "object"
+      },
       "CancelRunResponse": {
         "properties": {
           "run_id": {
@@ -79,6 +223,35 @@
         ],
         "title": "Employment",
         "type": "string"
+      },
+      "FieldProblem": {
+        "description": "Where a request value was refused and why, never the value itself.",
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "type"
+        ],
+        "title": "FieldProblem",
+        "type": "object"
       },
       "HTTPValidationError": {
         "properties": {
@@ -765,6 +938,20 @@
             "title": "Code",
             "type": "string"
           },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FieldProblem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errors"
+          },
           "request_id": {
             "title": "Request Id",
             "type": "string"
@@ -1193,6 +1380,18 @@
             "title": "Events",
             "type": "array"
           },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
           "run_id": {
             "format": "uuid",
             "title": "Run Id",
@@ -1520,6 +1719,126 @@
         ]
       }
     },
+    "/v1/runs/{run_id}/answers": {
+      "post": {
+        "description": "Answer a run waiting for input (same run id back), or change the request of a run\nthat finished (a new child run id back). No model is called.",
+        "operationId": "answer_run_v1_runs__run_id__answers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            },
+            "description": "Replay of an earlier request"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Missing or malformed Idempotency-Key"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run already finished or busy"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid message or reused Idempotency-Key"
+          }
+        },
+        "summary": "Answer Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
     "/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancel_run_v1_runs__run_id__cancel_post",
@@ -1564,7 +1883,7 @@
                 }
               }
             },
-            "description": "Run already finished"
+            "description": "Run already finished or busy"
           },
           "422": {
             "content": {

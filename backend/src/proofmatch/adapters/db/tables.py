@@ -33,6 +33,7 @@ __all__ = [
     "product_versions",
     "quotes",
     "rankings",
+    "run_answers",
     "run_events",
     "runs",
     "sessions",
@@ -83,6 +84,16 @@ run_events = Table(
     Column("type", Text, nullable=False),
     Column("schema_version", Integer, nullable=False),
     Column("payload", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+run_answers = Table(
+    "run_answers",
+    metadata,
+    Column("run_id", UUID(as_uuid=True), primary_key=True),
+    Column("idempotency_key", Text, primary_key=True),
+    Column("request_hash", Text, nullable=False),
+    Column("result_run_id", UUID(as_uuid=True), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 

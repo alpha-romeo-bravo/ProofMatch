@@ -528,3 +528,66 @@ def test_a_malformed_stored_draft_is_refused(plain: dict[str, Any]) -> None:
 
 def test_a_state_in_a_stored_draft_is_normalised() -> None:
     assert IntentDraft.from_plain({"state": " tx "}).state == "TX"
+
+
+def test_answers_replace_the_fields_they_give_and_leave_the_rest() -> None:
+    known = IntentDraft(
+        amount_cents=800_000,
+        purpose=Purpose.DEBT_CONSOLIDATION,
+        credit_band=CreditBand.FAIR,
+        monthly_debt_cents=20_000,
+    )
+    answers = IntentDraft(
+        purpose=Purpose.MEDICAL,
+        state="tx",
+        employment=Employment.RETIRED,
+        current_debt_apr=Decimal("19.5"),
+    )
+
+    merged = known.with_answers(answers)
+
+    assert merged == IntentDraft(
+        amount_cents=800_000,
+        purpose=Purpose.MEDICAL,
+        credit_band=CreditBand.FAIR,
+        employment=Employment.RETIRED,
+        state="TX",
+        monthly_debt_cents=20_000,
+        current_debt_apr=Decimal("19.5"),
+    )
+    assert known.purpose is Purpose.DEBT_CONSOLIDATION and known.state is None
+
+
+def test_every_field_of_the_answers_can_replace_its_counterpart() -> None:
+    known = IntentDraft(
+        amount_cents=1,
+        purpose=Purpose.OTHER,
+        credit_band=CreditBand.POOR,
+        annual_income_cents=0,
+        employment=Employment.STUDENT,
+        state="AK",
+        monthly_debt_cents=0,
+        preferred_term_months=1,
+        max_monthly_payment_cents=1,
+        current_debt_apr=Decimal(0),
+    )
+    answers = IntentDraft(
+        amount_cents=2,
+        purpose=Purpose.MEDICAL,
+        credit_band=CreditBand.GOOD,
+        annual_income_cents=3,
+        employment=Employment.EMPLOYED,
+        state="TX",
+        monthly_debt_cents=4,
+        preferred_term_months=5,
+        max_monthly_payment_cents=6,
+        current_debt_apr=Decimal(7),
+    )
+
+    assert known.with_answers(answers) == answers
+
+
+def test_empty_answers_keep_everything() -> None:
+    known = IntentDraft(amount_cents=800_000, state="TX")
+
+    assert known.with_answers(IntentDraft()) == known

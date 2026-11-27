@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from proofmatch.application.ports import (
+    AnswerBasis,
     CreateResult,
     IdempotencyConflict,
     LlmCallRecord,
@@ -119,6 +120,8 @@ class _Row:
     intent: Intent | None = None
     redaction: Redaction | None = None
     partial_intent: IntentDraft | None = None
+    parent_run_id: uuid.UUID | None = None
+    answers: dict[str, tuple[str, uuid.UUID]] = field(default_factory=dict)
     events: list[StoredEvent] = field(default_factory=list)
     records: list[RunRecords] = field(default_factory=list)
 
@@ -201,8 +204,7 @@ class InMemoryRunRepository:
                 row.partial_intent = records.partial_intent
         row.status = target
         row.updated_at = self._clock.now()
-        if degraded_reasons:
-            row.degraded_reasons = tuple(degraded_reasons)
+        row.degraded_reasons = tuple(dict.fromkeys([*row.degraded_reasons, *degraded_reasons]))
         if error_code is not None:
             row.error_code = error_code
         return stored
@@ -230,6 +232,87 @@ class InMemoryRunRepository:
     async def redacted_message(self, run_id: uuid.UUID) -> str | None:
         redaction = self._row(run_id).redaction
         return None if redaction is None else redaction.text
+
+    async def waiting_state(self, run_id: uuid.UUID) -> tuple[IntentDraft | None, tuple[str, ...]]:
+        row = self._row(run_id)
+        return row.partial_intent, row.degraded_reasons
+
+    async def answer_basis(self, session_id: uuid.UUID, run_id: uuid.UUID) -> AnswerBasis | None:
+        row = self._rows.get(run_id)
+        if row is None or row.session_id != session_id:
+            return None
+        return AnswerBasis(row.status, len(row.events), row.partial_intent, row.intent)
+
+    async def answer_replay(
+        self, run_id: uuid.UUID, idempotency_key: str, request_hash: str
+    ) -> uuid.UUID | None:
+        earlier = self._row(run_id).answers.get(idempotency_key)
+        if earlier is None:
+            return None
+        if earlier[0] != request_hash:
+            raise IdempotencyConflict
+        return earlier[1]
+
+    async def resume_with_answers(
+        self,
+        run_id: uuid.UUID,
+        idempotency_key: str,
+        request_hash: str,
+        expected_seq: int,
+        merged: IntentDraft,
+    ) -> tuple[uuid.UUID, bool]:
+        row = self._row(run_id)
+        earlier = await self.answer_replay(run_id, idempotency_key, request_hash)
+        if earlier is not None:
+            return earlier, False
+        if row.status is not RunStatus.NEEDS_INPUT or len(row.events) != expected_seq:
+            raise StaleStatus(RunStatus.NEEDS_INPUT, row.status)
+        transition(row.status, RunStatus.PARSING)
+        self._append(row, [NewEvent(type="run.status", data={"status": "PARSING"})])
+        row.status = RunStatus.PARSING
+        row.partial_intent = merged
+        row.updated_at = self._clock.now()
+        row.answers[idempotency_key] = (request_hash, run_id)
+        return run_id, True
+
+    async def create_child_run(
+        self,
+        parent_id: uuid.UUID,
+        session_id: uuid.UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent_hash: str,
+        expected_seq: int,
+        intent: Intent,
+    ) -> tuple[uuid.UUID, bool]:
+        parent = self._row(parent_id)
+        if parent.session_id != session_id:
+            raise RunNotFound
+        earlier = await self.answer_replay(parent_id, idempotency_key, request_hash)
+        if earlier is not None:
+            return earlier, False
+        if (
+            parent.status not in (RunStatus.COMPLETED, RunStatus.COMPLETED_DEGRADED)
+            or len(parent.events) != expected_seq
+        ):
+            raise StaleStatus(RunStatus.COMPLETED, parent.status)
+        if any(
+            r.session_id == session_id and r.key == idempotency_key for r in self._rows.values()
+        ):
+            raise IdempotencyConflict
+        child = _Row(
+            uuid.uuid4(),
+            session_id,
+            idempotency_key,
+            intent_hash,
+            intent=intent,
+            parent_run_id=parent_id,
+            updated_at=self._clock.now(),
+        )
+        self._append(child, [NewEvent(type="run.status", data={"status": "RECEIVED"})])
+        self._rows[child.run_id] = child
+        parent.answers[idempotency_key] = (request_hash, child.run_id)
+        return child.run_id, True
 
     async def events_after(self, run_id: uuid.UUID, after_seq: int) -> list[StoredEvent]:
         return [event for event in self._row(run_id).events if event.seq > after_seq]
@@ -353,6 +436,7 @@ class InMemoryRunRepository:
             created_at=now,
             updated_at=now,
             completed_at=now if is_terminal(row.status) else None,
+            parent_run_id=row.parent_run_id,
         )
 
 

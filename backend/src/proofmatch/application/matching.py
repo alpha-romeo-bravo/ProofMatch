@@ -126,7 +126,9 @@ class MatchingPipeline:
         self._deadline_s = partner_deadline_s
 
     async def run(self, ctx: RunContext) -> None:
-        await ctx.advance(RunStatus.PARSING, [status_event(RunStatus.PARSING)])
+        if ctx.status is RunStatus.RECEIVED:
+            await ctx.advance(RunStatus.PARSING, [status_event(RunStatus.PARSING)])
+        # A run given its answers is already in PARSING and goes on from there.
         resolution = await self._intents.resolve(ctx.run_id)
         # Only where the intent came from and how many fields failed their checks is logged,
         # never the intent, the evidence or the message.
@@ -139,6 +141,7 @@ class MatchingPipeline:
             await self._wait_for_answers(ctx, resolution, missing)
             return
 
+        reasons = list(dict.fromkeys(resolution.degraded_reasons))
         intent = draft.complete()
         products = await self._catalog.current_products()
         partners = {partner.key: partner for partner in await self._catalog.partners()}
@@ -173,7 +176,7 @@ class MatchingPipeline:
             ),
         )
         if not contacted:
-            await self._complete_without_offers(ctx, excluded, degraded=False)
+            await self._complete_without_offers(ctx, excluded, reasons)
             return
 
         results = await self._fan_out(ctx, intent, eligible, partners)
@@ -186,10 +189,11 @@ class MatchingPipeline:
             )
             return
 
-        degraded = bool(failed)
+        if failed and PARTNER_UNAVAILABLE not in reasons:
+            reasons.append(PARTNER_UNAVAILABLE)
         priced = self._price(intent, eligible, partners, results)
         if not priced:
-            await self._complete_without_offers(ctx, excluded, degraded=degraded)
+            await self._complete_without_offers(ctx, excluded, reasons)
             return
 
         ranked = rank_quotes(
@@ -217,7 +221,7 @@ class MatchingPipeline:
                 ],
             ),
         )
-        await self._complete(ctx, degraded=degraded, no_match=None)
+        await self._complete(ctx, reasons, no_match=None)
 
     @staticmethod
     async def _wait_for_answers(
@@ -419,20 +423,17 @@ class MatchingPipeline:
         self,
         ctx: RunContext,
         excluded: Sequence[tuple[ProductRules, Excluded]],
-        *,
-        degraded: bool,
+        reasons: Sequence[str],
     ) -> None:
-        await self._complete(
-            ctx, degraded=degraded, no_match={"reason_counts": _reason_counts(excluded)}
-        )
+        await self._complete(ctx, reasons, no_match={"reason_counts": _reason_counts(excluded)})
 
     @staticmethod
     async def _complete(
-        ctx: RunContext, *, degraded: bool, no_match: dict[str, Any] | None
+        ctx: RunContext, reasons: Sequence[str], *, no_match: dict[str, Any] | None
     ) -> None:
-        reasons = [PARTNER_UNAVAILABLE] if degraded else []
-        status = RunStatus.COMPLETED_DEGRADED if degraded else RunStatus.COMPLETED
-        data: dict[str, Any] = {"status": status.value, "degraded_reasons": reasons}
+        """Complete the run: degraded exactly when there is any reason, all of them reported."""
+        status = RunStatus.COMPLETED_DEGRADED if reasons else RunStatus.COMPLETED
+        data: dict[str, Any] = {"status": status.value, "degraded_reasons": list(reasons)}
         if no_match is not None:
             data["no_match"] = no_match
         await ctx.advance(status, [NewEvent("run.completed", data)], degraded_reasons=reasons)

@@ -72,6 +72,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Run
+         * @description Answer a run waiting for input (same run id back), or change the request of a run
+         *     that finished (a new child run id back). No model is called.
+         */
+        post: operations["answer_run_v1_runs__run_id__answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}/cancel": {
         parameters: {
             query?: never;
@@ -110,6 +131,36 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AnswersBody
+         * @description What a person answered. Keys are the names the questions use; money is whole cents.
+         *
+         *     Every field may be left out or ``null``, meaning not given, but at least one must be given.
+         *     The bounds are those of a request that gives the whole intent at once.
+         */
+        AnswersBody: {
+            /** Amount */
+            amount?: number | null;
+            /** Annual Income */
+            annual_income?: number | null;
+            credit_band?: components["schemas"]["CreditBand"] | null;
+            /** Current Debt Apr */
+            current_debt_apr?: string | null;
+            employment?: components["schemas"]["Employment"] | null;
+            /** Max Monthly Payment */
+            max_monthly_payment?: number | null;
+            /** Monthly Debt */
+            monthly_debt?: number | null;
+            /** Preferred Term */
+            preferred_term?: number | null;
+            purpose?: components["schemas"]["Purpose"] | null;
+            /** State */
+            state?: string | null;
+        };
+        /** AnswersRequest */
+        AnswersRequest: {
+            answers: components["schemas"]["AnswersBody"];
+        };
         /** CancelRunResponse */
         CancelRunResponse: {
             /**
@@ -145,6 +196,16 @@ export interface components {
          * @enum {string}
          */
         Employment: "employed" | "self_employed" | "retired" | "unemployed" | "student";
+        /**
+         * FieldProblem
+         * @description Where a request value was refused and why, never the value itself.
+         */
+        FieldProblem: {
+            /** Loc */
+            loc: (string | number)[];
+            /** Type */
+            type: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -441,6 +502,8 @@ export interface components {
         ProblemDetails: {
             /** Code */
             code: string;
+            /** Errors */
+            errors?: components["schemas"]["FieldProblem"][] | null;
             /** Request Id */
             request_id: string;
             /** Retryable */
@@ -586,6 +649,8 @@ export interface components {
             degraded_reasons: string[];
             /** Events */
             events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            /** Parent Run Id */
+            parent_run_id?: string | null;
             /**
              * Run Id
              * Format: uuid
@@ -796,6 +861,88 @@ export interface operations {
             };
         };
     };
+    answer_run_v1_runs__run_id__answers_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswersRequest"];
+            };
+        };
+        responses: {
+            /** @description Replay of an earlier request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateRunResponse"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateRunResponse"];
+                };
+            };
+            /** @description Missing or malformed Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Run already finished or busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Invalid message or reused Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     cancel_run_v1_runs__run_id__cancel_post: {
         parameters: {
             query?: never;
@@ -825,7 +972,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Run already finished */
+            /** @description Run already finished or busy */
             409: {
                 headers: {
                     [name: string]: unknown;
