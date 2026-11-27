@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, func, or_, select, update
+from sqlalchemy import ColumnElement, Row, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -33,6 +33,8 @@ from proofmatch.domain.intent import Intent, intent_from_plain, intent_to_plain
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 _TERMINAL_STATUSES = [status.value for status in RunStatus if is_terminal(status)]
+#: A run waiting for the user has no work in progress, so it is never swept.
+_NOT_SWEPT_STATUSES = [*_TERMINAL_STATUSES, RunStatus.NEEDS_INPUT.value]
 
 _SNAPSHOT_COLUMNS = (
     runs.c.id,
@@ -87,6 +89,20 @@ async def _insert_events(connection: AsyncConnection, events: Sequence[StoredEve
             }
             for event in events
         ],
+    )
+
+
+def _abandoned(now: datetime, unleased_grace_s: float) -> ColumnElement[bool]:
+    """Runs that are in progress on paper but that no process is working on."""
+    return and_(
+        runs.c.status.not_in(_NOT_SWEPT_STATUSES),
+        or_(
+            and_(runs.c.lease_expires_at.is_not(None), runs.c.lease_expires_at < now),
+            and_(
+                runs.c.lease_owner.is_(None),
+                runs.c.updated_at < now - timedelta(seconds=unleased_grace_s),
+            ),
+        ),
     )
 
 
@@ -399,3 +415,49 @@ class SqlRunRepository:
                 .where(runs.c.id == run_id, runs.c.lease_owner == owner)
                 .values(lease_owner=None, lease_expires_at=None)
             )
+
+    async def expired_runs(
+        self, now: datetime, *, unleased_grace_s: float, limit: int
+    ) -> list[UUID]:
+        async with self._engine.connect() as connection:
+            rows = await connection.execute(
+                select(runs.c.id)
+                .where(_abandoned(now, unleased_grace_s))
+                .order_by(runs.c.updated_at, runs.c.id)
+                .limit(limit)
+            )
+            return [row.id for row in rows]
+
+    async def fail_interrupted(
+        self, run_id: UUID, now: datetime, *, unleased_grace_s: float
+    ) -> bool:
+        async with self._engine.begin() as connection:
+            actual = await _lock_status(connection, run_id)
+            # The row is locked: what is read now cannot change before this commits.
+            still_abandoned = (
+                await connection.execute(
+                    select(runs.c.id).where(runs.c.id == run_id, _abandoned(now, unleased_grace_s))
+                )
+            ).first()
+            if still_abandoned is None:
+                return False
+            transition(actual, RunStatus.FAILED)
+            await _append(
+                connection,
+                run_id,
+                [NewEvent(type="run.failed", data={"code": "interrupted", "retryable": True})],
+                now,
+            )
+            await connection.execute(
+                update(runs)
+                .where(runs.c.id == run_id)
+                .values(
+                    status=RunStatus.FAILED.value,
+                    error_code="interrupted",
+                    completed_at=now,
+                    updated_at=now,
+                    lease_owner=None,
+                    lease_expires_at=None,
+                )
+            )
+        return True

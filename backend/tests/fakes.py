@@ -108,6 +108,8 @@ class _Row:
     degraded_reasons: tuple[str, ...] = ()
     error_code: str | None = None
     lease_owner: str | None = None
+    lease_expires_at: datetime | None = None
+    updated_at: datetime = EPOCH
     intent: Intent | None = None
     events: list[StoredEvent] = field(default_factory=list)
     records: list[RunRecords] = field(default_factory=list)
@@ -136,7 +138,14 @@ class InMemoryRunRepository:
                 if row.request_hash != request_hash:
                     raise IdempotencyConflict
                 return CreateResult(created=False, run=self._snapshot(row))
-        row = _Row(uuid.uuid4(), session_id, idempotency_key, request_hash, intent=intent)
+        row = _Row(
+            uuid.uuid4(),
+            session_id,
+            idempotency_key,
+            request_hash,
+            intent=intent,
+            updated_at=self._clock.now(),
+        )
         row.events.append(
             normalise_event(
                 row.run_id,
@@ -173,6 +182,7 @@ class InMemoryRunRepository:
         if records is not None:
             row.records.append(records)
         row.status = target
+        row.updated_at = self._clock.now()
         if degraded_reasons:
             row.degraded_reasons = tuple(degraded_reasons)
         if error_code is not None:
@@ -193,6 +203,7 @@ class InMemoryRunRepository:
         stored = self._append(row, events)
         if records is not None:
             row.records.append(records)
+        row.updated_at = self._clock.now()
         return stored
 
     async def stored_intent(self, run_id: uuid.UUID) -> Intent | None:
@@ -203,15 +214,21 @@ class InMemoryRunRepository:
 
     async def acquire_lease(self, run_id: uuid.UUID, owner: str, ttl_s: float) -> RunStatus | None:
         row = self._row(run_id)
-        if is_terminal(row.status) or row.lease_owner not in (None, owner):
+        now = self._clock.now()
+        held = row.lease_owner not in (None, owner) and (
+            row.lease_expires_at is None or row.lease_expires_at >= now
+        )
+        if is_terminal(row.status) or held:
             return None
         row.lease_owner = owner
+        row.lease_expires_at = now + timedelta(seconds=ttl_s)
         return row.status
 
     async def renew_lease(self, run_id: uuid.UUID, owner: str, ttl_s: float) -> bool:
         row = self._row(run_id)
         if row.lease_owner != owner or is_terminal(row.status):
             return False
+        row.lease_expires_at = self._clock.now() + timedelta(seconds=ttl_s)
         self.renewals.append(run_id)
         return True
 
@@ -219,6 +236,31 @@ class InMemoryRunRepository:
         row = self._row(run_id)
         if row.lease_owner == owner:
             row.lease_owner = None
+            row.lease_expires_at = None
+
+    async def expired_runs(
+        self, now: datetime, *, unleased_grace_s: float, limit: int
+    ) -> list[uuid.UUID]:
+        found = [row for row in self._rows.values() if self._abandoned(row, now, unleased_grace_s)]
+        found.sort(key=lambda row: row.updated_at)
+        return [row.run_id for row in found[:limit]]
+
+    async def fail_interrupted(
+        self, run_id: uuid.UUID, now: datetime, *, unleased_grace_s: float
+    ) -> bool:
+        row = self._row(run_id)
+        if not self._abandoned(row, now, unleased_grace_s):
+            return False
+        transition(row.status, RunStatus.FAILED)
+        self._append(
+            row, [NewEvent(type="run.failed", data={"code": "interrupted", "retryable": True})]
+        )
+        row.status = RunStatus.FAILED
+        row.error_code = "interrupted"
+        row.lease_owner = None
+        row.lease_expires_at = None
+        row.updated_at = now
+        return True
 
     # Inspection helpers for tests.
     def status_of(self, run_id: uuid.UUID) -> RunStatus:
@@ -241,6 +283,15 @@ class InMemoryRunRepository:
 
     def records_of(self, run_id: uuid.UUID) -> list[RunRecords]:
         return list(self._row(run_id).records)
+
+    @staticmethod
+    def _abandoned(row: _Row, now: datetime, unleased_grace_s: float) -> bool:
+        if is_terminal(row.status) or row.status is RunStatus.NEEDS_INPUT:
+            return False
+        if row.lease_expires_at is not None and row.lease_expires_at < now:
+            return True
+        idle_since = now - timedelta(seconds=unleased_grace_s)
+        return row.lease_owner is None and row.updated_at < idle_since
 
     def _row(self, run_id: uuid.UUID) -> _Row:
         row = self._rows.get(run_id)

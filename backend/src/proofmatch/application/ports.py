@@ -240,6 +240,29 @@ class RunRepository(Protocol):
         """Give up ``owner``'s lease. Does nothing if another owner holds it."""
         ...
 
+    async def expired_runs(
+        self, now: datetime, *, unleased_grace_s: float, limit: int
+    ) -> list[UUID]:
+        """Up to ``limit`` runs whose work was probably abandoned, oldest activity first.
+
+        A run qualifies when it is not finished, is not waiting for the user, and either
+        its lease ran out before ``now`` or it holds no lease and has been idle for more than
+        ``unleased_grace_s`` seconds.
+        """
+        ...
+
+    async def fail_interrupted(
+        self, run_id: UUID, now: datetime, *, unleased_grace_s: float
+    ) -> bool:
+        """Fail the run as ``interrupted`` if it still qualifies, atomically.
+
+        The condition of ``expired_runs`` is checked again on the locked row, so a run that
+        was re-leased, finished or moved on meanwhile is left alone. Writes the ``FAILED``
+        status, the ``run.failed`` event and clears the lease. ``True`` when it wrote,
+        ``False`` when the run no longer qualifies. Raises ``RunNotFound``.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class PartnerInfo:

@@ -1,7 +1,8 @@
 """Composition root: the only place concrete adapters are wired to the API."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
@@ -18,6 +19,7 @@ from proofmatch.api.app import create_app
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.readiness import NamedProbe
+from proofmatch.application.sweeper import Sweeper
 from proofmatch.config.settings import get_settings
 from proofmatch.observability.logging import configure_logging
 
@@ -43,6 +45,9 @@ _executor = InProcessRunExecutor(
         instance_id=_settings.instance_id,
     )
 )
+_sweeper = Sweeper(
+    repository=_repository, bus=_bus, clock=_clock, interval_s=_settings.sweep_interval_s
+)
 
 #: How long shutdown waits for running work before interrupting it.
 _SHUTDOWN_GRACE_S = 5.0
@@ -50,9 +55,13 @@ _SHUTDOWN_GRACE_S = 5.0
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    sweeping = asyncio.create_task(_sweeper.run_forever())
     try:
         yield
     finally:
+        sweeping.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeping
         await _executor.shutdown(_SHUTDOWN_GRACE_S)
         await _gateway.aclose()
         await _redis.aclose()
