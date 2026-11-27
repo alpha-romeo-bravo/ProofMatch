@@ -31,13 +31,18 @@ __all__ = [
     "IntentChip",
     "IntentParsedData",
     "IntentParsedEvent",
+    "NoMatch",
     "OfferSummary",
     "OffersRankedData",
     "OffersRankedEvent",
+    "PartnerContact",
     "PartnerFailedData",
     "PartnerFailedEvent",
     "PartnerRespondedData",
     "PartnerRespondedEvent",
+    "PartnersContactedData",
+    "PartnersContactedEvent",
+    "ReasonCount",
     "RunCompletedData",
     "RunCompletedEvent",
     "RunEvent",
@@ -107,6 +112,17 @@ class IntentParsedData(_Model):
     fields: list[IntentChip]
 
 
+class PartnerContact(_Model):
+    partner_key: str
+    display_name: str
+
+
+class PartnersContactedData(_Model):
+    """The partners about to be asked for quotes. Empty when no product is eligible."""
+
+    partners: list[PartnerContact]
+
+
 class PartnerRespondedData(_Model):
     partner_key: str
     display_name: str
@@ -122,6 +138,7 @@ class PartnerFailedData(_Model):
 class OfferSummary(_Model):
     quote_id: str
     rank: Annotated[int, Field(strict=True, ge=1)]
+    partner_key: str
     partner_display_name: str
     monthly_payment_cents: Cents
     total_cost_cents: Cents
@@ -130,15 +147,29 @@ class OfferSummary(_Model):
     term_months: Annotated[int, Field(strict=True, ge=1)]
     match_status: Literal["likely", "possible"]
     sponsored: bool
+    #: Each ranking component as a decimal string in [0, 1]; the score is built from these.
+    score_components: dict[str, DecimalStr] | None = None
 
 
 class OffersRankedData(_Model):
     offers: list[OfferSummary]
 
 
+class ReasonCount(_Model):
+    reason_code: str
+    count: Annotated[int, Field(strict=True, ge=0)]
+
+
+class NoMatch(_Model):
+    """Why no offer was produced: how many products each rule excluded."""
+
+    reason_counts: list[ReasonCount]
+
+
 class RunCompletedData(_Model):
     status: Literal[RunStatus.COMPLETED, RunStatus.COMPLETED_DEGRADED]
     degraded_reasons: list[str]
+    no_match: NoMatch | None = None
 
 
 class RunFailedData(_Model):
@@ -160,6 +191,11 @@ class RunStatusEvent(_Envelope):
 class IntentParsedEvent(_Envelope):
     type: Literal["intent.parsed"]
     data: IntentParsedData
+
+
+class PartnersContactedEvent(_Envelope):
+    type: Literal["partners.contacted"]
+    data: PartnersContactedData
 
 
 class PartnerRespondedEvent(_Envelope):
@@ -190,6 +226,7 @@ class RunFailedEvent(_Envelope):
 RunEvent = Annotated[
     RunStatusEvent
     | IntentParsedEvent
+    | PartnersContactedEvent
     | PartnerRespondedEvent
     | PartnerFailedEvent
     | OffersRankedEvent

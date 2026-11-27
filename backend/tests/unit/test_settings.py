@@ -123,16 +123,15 @@ def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
         get_settings.cache_clear()
 
 
-def test_fake_latency_scale_defaults_to_real_time(make_settings: SettingsFactory) -> None:
-    assert make_settings().fake_latency_scale == 1.0
+def test_sweep_interval_defaults_to_fifteen_seconds(make_settings: SettingsFactory) -> None:
+    assert make_settings().sweep_interval_s == 15.0
 
 
-def test_fake_latency_scale_accepts_zero_and_rejects_negative(
-    make_settings: SettingsFactory,
-) -> None:
-    assert make_settings(fake_latency_scale=0).fake_latency_scale == 0
-    with pytest.raises(ValidationError):
-        make_settings(fake_latency_scale=-0.1)
+def test_sweep_interval_must_be_positive(make_settings: SettingsFactory) -> None:
+    assert make_settings(sweep_interval_s=0.5).sweep_interval_s == 0.5
+    for bad in (0, -1):
+        with pytest.raises(ValidationError):
+            make_settings(sweep_interval_s=bad)
 
 
 def test_instance_id_is_generated_and_differs_between_instances(
@@ -156,3 +155,34 @@ def test_heartbeat_must_be_positive(make_settings: SettingsFactory) -> None:
     for value in (0, -1):
         with pytest.raises(ValidationError):
             make_settings(heartbeat_s=value)
+
+
+def test_partner_protection_defaults(make_settings: SettingsFactory) -> None:
+    settings = make_settings()
+    assert settings.partner_timeout_s == 2.5
+    assert settings.partner_deadline_s == 4.0
+    assert settings.partner_retries == 1
+    assert settings.breaker_failures == 5
+    assert settings.breaker_open_s == 30.0
+    assert settings.partner_concurrency == 8
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"partner_timeout_s": 0},
+        {"partner_timeout_s": -1},
+        {"partner_deadline_s": 0},
+        {"partner_retries": -1},
+        {"partner_retries": 4},
+        {"breaker_failures": 0},
+        {"breaker_open_s": 0},
+        {"partner_concurrency": 0},
+        {"partner_timeout_s": 5.0, "partner_deadline_s": 4.0},
+    ],
+)
+def test_partner_protection_values_are_validated(
+    make_settings: SettingsFactory, override: dict[str, float]
+) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(**override)

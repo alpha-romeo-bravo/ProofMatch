@@ -16,15 +16,31 @@
         "type": "object"
       },
       "CreateRunRequest": {
+        "additionalProperties": false,
+        "description": "Exactly one of ``message`` (free text) and ``intent`` (already structured).",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IntentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "message": {
-            "title": "Message",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
           }
         },
-        "required": [
-          "message"
-        ],
         "title": "CreateRunRequest",
         "type": "object"
       },
@@ -41,6 +57,28 @@
         ],
         "title": "CreateRunResponse",
         "type": "object"
+      },
+      "CreditBand": {
+        "enum": [
+          "excellent",
+          "good",
+          "fair",
+          "poor",
+          "unsure"
+        ],
+        "title": "CreditBand",
+        "type": "string"
+      },
+      "Employment": {
+        "enum": [
+          "employed",
+          "self_employed",
+          "retired",
+          "unemployed",
+          "student"
+        ],
+        "title": "Employment",
+        "type": "string"
       },
       "HTTPValidationError": {
         "properties": {
@@ -147,6 +185,121 @@
         "title": "IntentParsedEvent",
         "type": "object"
       },
+      "IntentRequest": {
+        "additionalProperties": false,
+        "description": "A loan request with every required field given. Amounts are whole cents.",
+        "properties": {
+          "amount_cents": {
+            "maximum": 1000000000000.0,
+            "minimum": 1.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "annual_income_cents": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Annual Income Cents",
+            "type": "integer"
+          },
+          "credit_band": {
+            "$ref": "#/components/schemas/CreditBand"
+          },
+          "current_debt_apr": {
+            "anyOf": [
+              {
+                "examples": [
+                  "15.605"
+                ],
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Debt Apr"
+          },
+          "employment": {
+            "$ref": "#/components/schemas/Employment"
+          },
+          "max_monthly_payment_cents": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Monthly Payment Cents"
+          },
+          "monthly_debt_cents": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Debt Cents"
+          },
+          "preferred_term_months": {
+            "anyOf": [
+              {
+                "maximum": 600.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Term Months"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/Purpose"
+          },
+          "state": {
+            "maxLength": 2,
+            "minLength": 2,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount_cents",
+          "purpose",
+          "credit_band",
+          "annual_income_cents",
+          "employment",
+          "state"
+        ],
+        "title": "IntentRequest",
+        "type": "object"
+      },
+      "NoMatch": {
+        "additionalProperties": false,
+        "description": "Why no offer was produced: how many products each rule excluded.",
+        "properties": {
+          "reason_counts": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCount"
+            },
+            "title": "Reason Counts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reason_counts"
+        ],
+        "title": "NoMatch",
+        "type": "object"
+      },
       "OfferSummary": {
         "additionalProperties": false,
         "properties": {
@@ -180,6 +333,10 @@
             "title": "Partner Display Name",
             "type": "string"
           },
+          "partner_key": {
+            "title": "Partner Key",
+            "type": "string"
+          },
           "quote_id": {
             "title": "Quote Id",
             "type": "string"
@@ -188,6 +345,24 @@
             "minimum": 1.0,
             "title": "Rank",
             "type": "integer"
+          },
+          "score_components": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "examples": [
+                    "15.605"
+                  ],
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Components"
           },
           "sponsored": {
             "title": "Sponsored",
@@ -207,6 +382,7 @@
         "required": [
           "quote_id",
           "rank",
+          "partner_key",
           "partner_display_name",
           "monthly_payment_cents",
           "total_cost_cents",
@@ -271,6 +447,25 @@
           "data"
         ],
         "title": "OffersRankedEvent",
+        "type": "object"
+      },
+      "PartnerContact": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "partner_key": {
+            "title": "Partner Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "partner_key",
+          "display_name"
+        ],
+        "title": "PartnerContact",
         "type": "object"
       },
       "PartnerFailedData": {
@@ -396,6 +591,61 @@
         "title": "PartnerRespondedEvent",
         "type": "object"
       },
+      "PartnersContactedData": {
+        "additionalProperties": false,
+        "description": "The partners about to be asked for quotes. Empty when no product is eligible.",
+        "properties": {
+          "partners": {
+            "items": {
+              "$ref": "#/components/schemas/PartnerContact"
+            },
+            "title": "Partners",
+            "type": "array"
+          }
+        },
+        "required": [
+          "partners"
+        ],
+        "title": "PartnersContactedData",
+        "type": "object"
+      },
+      "PartnersContactedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PartnersContactedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "partners.contacted",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "PartnersContactedEvent",
+        "type": "object"
+      },
       "ProblemDetails": {
         "description": "Shape of every error body, for the OpenAPI document.",
         "properties": {
@@ -441,6 +691,17 @@
         "title": "ProblemDetails",
         "type": "object"
       },
+      "Purpose": {
+        "enum": [
+          "debt_consolidation",
+          "home_improvement",
+          "major_purchase",
+          "medical",
+          "other"
+        ],
+        "title": "Purpose",
+        "type": "string"
+      },
       "ReadinessResponse": {
         "properties": {
           "checks": {
@@ -471,6 +732,26 @@
         "title": "ReadinessResponse",
         "type": "object"
       },
+      "ReasonCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "reason_code": {
+            "title": "Reason Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_code",
+          "count"
+        ],
+        "title": "ReasonCount",
+        "type": "object"
+      },
       "RunCompletedData": {
         "additionalProperties": false,
         "properties": {
@@ -480,6 +761,16 @@
             },
             "title": "Degraded Reasons",
             "type": "array"
+          },
+          "no_match": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NoMatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -541,6 +832,7 @@
             "offers.ranked": "#/components/schemas/OffersRankedEvent",
             "partner.failed": "#/components/schemas/PartnerFailedEvent",
             "partner.responded": "#/components/schemas/PartnerRespondedEvent",
+            "partners.contacted": "#/components/schemas/PartnersContactedEvent",
             "run.completed": "#/components/schemas/RunCompletedEvent",
             "run.failed": "#/components/schemas/RunFailedEvent",
             "run.status": "#/components/schemas/RunStatusEvent"
@@ -553,6 +845,9 @@
           },
           {
             "$ref": "#/components/schemas/IntentParsedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/PartnersContactedEvent"
           },
           {
             "$ref": "#/components/schemas/PartnerRespondedEvent"
@@ -644,6 +939,7 @@
                   "offers.ranked": "#/components/schemas/OffersRankedEvent",
                   "partner.failed": "#/components/schemas/PartnerFailedEvent",
                   "partner.responded": "#/components/schemas/PartnerRespondedEvent",
+                  "partners.contacted": "#/components/schemas/PartnersContactedEvent",
                   "run.completed": "#/components/schemas/RunCompletedEvent",
                   "run.failed": "#/components/schemas/RunFailedEvent",
                   "run.status": "#/components/schemas/RunStatusEvent"
@@ -656,6 +952,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/IntentParsedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/PartnersContactedEvent"
                 },
                 {
                   "$ref": "#/components/schemas/PartnerRespondedEvent"

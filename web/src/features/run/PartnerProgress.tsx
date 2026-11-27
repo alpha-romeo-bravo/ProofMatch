@@ -1,7 +1,4 @@
-import type { PartnerProgress as PartnerOutcome } from "./runReducer";
-
-/** Lenders asked in every search. The API does not send the count, so it is fixed here. */
-export const PARTNER_COUNT = 6;
+import type { ContactedPartner, PartnerProgress as PartnerOutcome } from "./runReducer";
 
 /** Dots differ in shape as well as colour: filled circle, hollow circle, diamond. */
 function Dot({ state }: { state: "responded" | "failed" | "waiting" }) {
@@ -17,29 +14,33 @@ function Dot({ state }: { state: "responded" | "failed" | "waiting" }) {
 /**
  * How many lenders have answered. The line of text is the live region: it is
  * the only thing announced, once per change. A lender that did not answer is
- * named in text as well as shown with a different dot.
+ * named in text as well as shown with a different dot. The lenders asked come
+ * from the API; for a run that never said, the ones heard from are the total.
  */
 export function PartnerProgress({
+  contacted,
   partners,
-  total = PARTNER_COUNT,
 }: {
+  contacted: readonly ContactedPartner[] | null;
   partners: Readonly<Record<string, PartnerOutcome>>;
-  total?: number;
 }) {
   const known = Object.values(partners);
+  const asked = (contacted ?? []).map((partner) => partner.partnerKey);
+  const keys = [...asked, ...known.map((partner) => partner.partnerKey)].filter(
+    (key, index, all) => all.indexOf(key) === index,
+  );
+  const total = keys.length;
+  if (total === 0) return null;
+
   const replied = known.filter((partner) => partner.outcome === "responded").length;
   const failed = known.filter((partner) => partner.outcome === "failed");
-  const waiting = Math.max(total - known.length, 0);
 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3">
         <div aria-hidden="true" className="flex items-center gap-2">
-          {known.map((partner) => (
-            <Dot key={partner.partnerKey} state={partner.outcome} />
-          ))}
-          {Array.from({ length: waiting }, (_, index) => (
-            <Dot key={`waiting-${index}`} state="waiting" />
+          {keys.map((key) => (
+            <Dot key={key} state={partners[key]?.outcome ?? "waiting"} />
           ))}
         </div>
         <p role="status" aria-live="polite" aria-atomic="true" className="text-sm text-ink">

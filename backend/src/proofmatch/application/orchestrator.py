@@ -17,6 +17,7 @@ from proofmatch.application.ports import (
     EventBus,
     MatchPipeline,
     NewEvent,
+    RunRecords,
     RunRepository,
     StaleStatus,
 )
@@ -63,15 +64,25 @@ class _Context:
         events: Sequence[NewEvent],
         *,
         degraded_reasons: Sequence[str] = (),
+        error_code: str | None = None,
+        records: RunRecords | None = None,
     ) -> None:
         await self._repository.apply(
-            self._run_id, self._status, target, events, degraded_reasons=degraded_reasons
+            self._run_id,
+            self._status,
+            target,
+            events,
+            degraded_reasons=degraded_reasons,
+            error_code=error_code,
+            records=records,
         )
         self._status = target
         self._bus.publish(self._run_id)
 
-    async def append(self, events: Sequence[NewEvent]) -> None:
-        await self._repository.append_events(self._run_id, self._status, events)
+    async def append(
+        self, events: Sequence[NewEvent], *, records: RunRecords | None = None
+    ) -> None:
+        await self._repository.append_events(self._run_id, self._status, events, records=records)
         self._bus.publish(self._run_id)
 
     def known(self, status: RunStatus) -> None:

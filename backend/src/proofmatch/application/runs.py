@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -22,6 +23,7 @@ from proofmatch.application.ports import (
     StaleStatus,
     StoredEvent,
 )
+from proofmatch.domain.intent import Intent, intent_to_plain
 from proofmatch.domain.run_state import RunStatus, is_terminal
 
 __all__ = [
@@ -29,9 +31,11 @@ __all__ = [
     "IdempotencyKeyInvalid",
     "IdempotencyKeyMissing",
     "InvalidMessage",
+    "InvalidRunRequest",
     "RunAlreadyFinished",
     "RunDetail",
     "RunService",
+    "compute_intent_hash",
     "compute_request_hash",
     "normalise_event",
     "to_run_event",
@@ -48,6 +52,10 @@ _EVENT_ADAPTER: TypeAdapter[RunEvent] = TypeAdapter(RunEvent)
 
 class InvalidMessage(Exception):
     """The message is empty, whitespace only, too long or not valid text."""
+
+
+class InvalidRunRequest(Exception):
+    """A run needs exactly one of a message and a structured intent."""
 
 
 class RunAlreadyFinished(Exception):
@@ -88,15 +96,24 @@ def validate_idempotency_key(value: str | None) -> str:
     return value
 
 
+def _keyed_hash(secret: str, payload: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    return hmac.new(secret.encode(), _REQUEST_HASH_DOMAIN + canonical, hashlib.sha256).hexdigest()
+
+
 def compute_request_hash(secret: str, message: str) -> str:
     """Keyed hash of the request, so a replay can be told from a different request.
 
     The message is hashed and then discarded; it is never stored.
     """
-    canonical = json.dumps(
-        {"message": message}, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode()
-    return hmac.new(secret.encode(), _REQUEST_HASH_DOMAIN + canonical, hashlib.sha256).hexdigest()
+    return _keyed_hash(secret, {"message": message})
+
+
+def compute_intent_hash(secret: str, intent: Intent) -> str:
+    """Keyed hash of a structured request: the same intent always hashes the same."""
+    return _keyed_hash(secret, {"intent": intent_to_plain(intent)})
 
 
 def normalise_event(run_id: UUID, seq: int, at: datetime, event: NewEvent) -> StoredEvent:
@@ -112,7 +129,7 @@ def normalise_event(run_id: UUID, seq: int, at: datetime, event: NewEvent) -> St
         run_id=run_id,
         type=validated.type,
         schema_version=SCHEMA_VERSION,
-        data=validated.data.model_dump(mode="json"),
+        data=validated.data.model_dump(mode="json", exclude_none=True),
         at=validated.at,
     )
 
@@ -146,13 +163,24 @@ class RunService:
         self._bus = bus
 
     async def create(
-        self, session_id: UUID, idempotency_key: str | None, message: str
+        self,
+        session_id: UUID,
+        idempotency_key: str | None,
+        message: str | None = None,
+        *,
+        intent: Intent | None = None,
     ) -> CreateResult:
+        """Create a run from a message or from a structured intent; exactly one is required."""
+        if (message is None) == (intent is None):
+            raise InvalidRunRequest
         key = validate_idempotency_key(idempotency_key)
-        valid = validate_message(message)
-        request_hash = compute_request_hash(self._secret, valid)
+        if intent is not None:
+            request_hash = compute_intent_hash(self._secret, intent)
+        else:
+            assert message is not None  # noqa: S101
+            request_hash = compute_request_hash(self._secret, validate_message(message))
         await self._repository.ensure_session(session_id)
-        result = await self._repository.create_run(session_id, key, request_hash)
+        result = await self._repository.create_run(session_id, key, request_hash, intent)
         if result.created:
             # A replay of an earlier request must not start the work a second time.
             self._executor.submit(result.run.run_id)

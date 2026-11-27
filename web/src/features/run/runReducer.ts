@@ -8,15 +8,21 @@ export type PartnerProgress = {
   reasonCode?: string;
 };
 
+export type ContactedPartner = { partnerKey: string; displayName: string };
+
 export type RunState = {
   runId: string;
   status: RunStatus;
   /** Highest event sequence applied; the stream resumes after it. */
   lastSeq: number;
   intent: IntentChip[];
+  /** The lenders being asked; `null` until the API says, empty when none could be asked. */
+  contacted: ContactedPartner[] | null;
   partners: Record<string, PartnerProgress>;
   offers: OfferSummary[];
   degradedReasons: string[];
+  /** Why no offer was produced, in the order the API sent the reasons; `null` otherwise. */
+  noMatch: { reasonCodes: string[] } | null;
   failure?: { code: string; retryable: boolean };
 };
 
@@ -32,9 +38,11 @@ export function initialRunState(runId: string): RunState {
     status: "RECEIVED",
     lastSeq: 0,
     intent: [],
+    contacted: null,
     partners: {},
     offers: [],
     degradedReasons: [],
+    noMatch: null,
   };
 }
 
@@ -51,6 +59,14 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
       return { ...next, status: event.data.status };
     case "intent.parsed":
       return { ...next, intent: event.data.fields };
+    case "partners.contacted":
+      return {
+        ...next,
+        contacted: event.data.partners.map((partner) => ({
+          partnerKey: partner.partner_key,
+          displayName: partner.display_name,
+        })),
+      };
     case "partner.responded":
       return {
         ...next,
@@ -84,6 +100,9 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
         ...next,
         status: event.data.status,
         degradedReasons: event.data.degraded_reasons,
+        noMatch: event.data.no_match
+          ? { reasonCodes: event.data.no_match.reason_counts.map((entry) => entry.reason_code) }
+          : null,
       };
     case "run.failed":
       return {

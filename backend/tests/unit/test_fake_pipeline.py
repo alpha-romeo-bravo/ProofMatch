@@ -4,13 +4,13 @@ from decimal import ROUND_HALF_UP, Decimal, getcontext
 
 import pytest
 
-from proofmatch.adapters.fake_pipeline import (
+from proofmatch.application.events import OfferSummary
+from tests.fake_pipeline import (
     DEMO_OFFERS,
     DEMO_PARTNERS,
     DEMO_PRINCIPAL_CENTS,
     DemoOffer,
 )
-from proofmatch.application.events import OfferSummary
 
 CENT = Decimal(1)
 

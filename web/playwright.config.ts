@@ -1,4 +1,4 @@
-import { defineConfig, devices, type PlaywrightTestConfig } from "@playwright/test";
+import { defineConfig, devices, type Project } from "@playwright/test";
 
 const HOST = "http://127.0.0.1";
 const WEB_URL = `${HOST}:3000`;
@@ -17,11 +17,19 @@ function selectedProjects(): string[] {
   return names;
 }
 
+// The failure drills restart services and need the stack from the drills
+// override, so they run only when `pnpm e2e:drills` asks for them (it sets this
+// variable), always against the running stack, and no other project runs them.
+const DRILLS = "drills";
+const DRILLS_SPEC = /drills\.spec\.ts$/;
+const runningDrills = process.env.PROOFMATCH_E2E_DRILLS === "1";
+
 // Worker processes load this file again without the command line, so the
 // choice made by the main process is handed down through the environment.
 const TARGET_VARIABLE = "PROOFMATCH_E2E_TARGET";
 
 function chooseTarget(): "dev" | "container" {
+  if (runningDrills) return "container";
   const inherited = process.env[TARGET_VARIABLE];
   if (inherited === "dev" || inherited === "container") return inherited;
   const selected = selectedProjects();
@@ -46,17 +54,19 @@ const mobile = {
   reducedMotion: "reduce" as const,
 };
 
-function projectsFor(prefix: "dev" | "container"): PlaywrightTestConfig["projects"] {
+function projectsFor(prefix: "dev" | "container"): Project[] {
   return [
     {
       name: prefix,
       use: { ...devices["Desktop Chrome"] },
       grepInvert: MOBILE_ONLY,
+      testIgnore: DRILLS_SPEC,
     },
     {
       name: `${prefix}-mobile`,
       use: mobile,
       grep: MOBILE_ONLY,
+      testIgnore: DRILLS_SPEC,
     },
   ];
 }
@@ -71,7 +81,19 @@ export default defineConfig({
     baseURL,
     trace: "on-first-retry",
   },
-  projects: projectsFor(againstContainer ? "container" : "dev"),
+  projects: [
+    ...projectsFor(againstContainer ? "container" : "dev"),
+    ...(runningDrills
+      ? [
+          {
+            name: DRILLS,
+            use: { ...devices["Desktop Chrome"] },
+            testMatch: DRILLS_SPEC,
+            fullyParallel: false,
+          },
+        ]
+      : []),
+  ],
   webServer: againstContainer
     ? undefined
     : [

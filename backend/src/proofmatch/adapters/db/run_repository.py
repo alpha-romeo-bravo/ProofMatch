@@ -5,24 +5,36 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, func, or_, select, update
+from sqlalchemy import ColumnElement, Row, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from proofmatch.adapters.db.tables import run_events, runs, sessions
+from proofmatch.adapters.db.tables import (
+    exclusions,
+    partner_calls,
+    quotes,
+    rankings,
+    run_events,
+    runs,
+    sessions,
+)
 from proofmatch.application.ports import (
     CreateResult,
     IdempotencyConflict,
     NewEvent,
     RunNotFound,
+    RunRecords,
     RunSnapshot,
     StaleStatus,
     StoredEvent,
 )
 from proofmatch.application.runs import normalise_event
+from proofmatch.domain.intent import Intent, intent_from_plain, intent_to_plain
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 _TERMINAL_STATUSES = [status.value for status in RunStatus if is_terminal(status)]
+#: A run waiting for the user has no work in progress, so it is never swept.
+_NOT_SWEPT_STATUSES = [*_TERMINAL_STATUSES, RunStatus.NEEDS_INPUT.value]
 
 _SNAPSHOT_COLUMNS = (
     runs.c.id,
@@ -80,6 +92,20 @@ async def _insert_events(connection: AsyncConnection, events: Sequence[StoredEve
     )
 
 
+def _abandoned(now: datetime, unleased_grace_s: float) -> ColumnElement[bool]:
+    """Runs that are in progress on paper but that no process is working on."""
+    return and_(
+        runs.c.status.not_in(_NOT_SWEPT_STATUSES),
+        or_(
+            and_(runs.c.lease_expires_at.is_not(None), runs.c.lease_expires_at < now),
+            and_(
+                runs.c.lease_owner.is_(None),
+                runs.c.updated_at < now - timedelta(seconds=unleased_grace_s),
+            ),
+        ),
+    )
+
+
 async def _lock_status(connection: AsyncConnection, run_id: UUID) -> RunStatus:
     """Lock the run row and return its status.
 
@@ -112,6 +138,90 @@ async def _append(
     return stored
 
 
+async def _insert_records(
+    connection: AsyncConnection, run_id: UUID, records: RunRecords | None
+) -> dict[str, Any]:
+    """Write the rows of ``records``; return the columns they change on the run itself."""
+    changes: dict[str, Any] = {}
+    if records is None:
+        return changes
+    if records.catalog_version is not None:
+        changes["catalog_version"] = records.catalog_version
+    if records.intent is not None:
+        changes["intent"] = intent_to_plain(records.intent)
+    if records.exclusions:
+        await connection.execute(
+            insert(exclusions),
+            [
+                {
+                    "run_id": run_id,
+                    "product_version_id": item.product_version_id,
+                    "reason_codes": list(item.reason_codes),
+                }
+                for item in records.exclusions
+            ],
+        )
+    if records.partner_calls:
+        await connection.execute(
+            insert(partner_calls),
+            [
+                {
+                    "run_id": run_id,
+                    "partner_id": item.partner_id,
+                    "outcome": item.outcome,
+                    "latency_ms": item.latency_ms,
+                    "attempts": item.attempts,
+                    "error_code": item.error_code,
+                }
+                for item in records.partner_calls
+            ],
+        )
+    if records.quotes:
+        await connection.execute(
+            insert(quotes),
+            [
+                {
+                    "id": item.quote_id,
+                    "run_id": run_id,
+                    "partner_id": item.partner_id,
+                    "product_version_id": item.product_version_id,
+                    "amount_cents": item.figures.amount_cents,
+                    "term_months": item.figures.term_months,
+                    "interest_rate": item.figures.interest_rate,
+                    "apr": item.figures.apr,
+                    "monthly_payment_cents": item.figures.monthly_payment_cents,
+                    "total_cost_cents": item.figures.total_cost_cents,
+                    "fee_cents": item.figures.fee_cents,
+                    "net_received_cents": item.figures.net_received_cents,
+                    "prepayment_penalty": item.prepayment_penalty,
+                    "late_fee_cents": item.late_fee_cents,
+                    "match_status": item.match_status,
+                    "sponsored": item.sponsored,
+                    "raw": dict(item.raw),
+                }
+                for item in records.quotes
+            ],
+        )
+    if records.rankings:
+        await connection.execute(
+            insert(rankings),
+            [
+                {
+                    "quote_id": item.quote_id,
+                    "run_id": run_id,
+                    "rank": item.rank,
+                    "score": item.score,
+                    "components": {
+                        name: format(value, "f") for name, value in item.components.items()
+                    },
+                    "ranker_version": item.ranker_version,
+                }
+                for item in records.rankings
+            ],
+        )
+    return changes
+
+
 class SqlRunRepository:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
@@ -128,7 +238,11 @@ class SqlRunRepository:
             await connection.execute(statement)
 
     async def create_run(
-        self, session_id: UUID, idempotency_key: str, request_hash: str
+        self,
+        session_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent: Intent | None = None,
     ) -> CreateResult:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
@@ -140,6 +254,7 @@ class SqlRunRepository:
                         status=RunStatus.RECEIVED.value,
                         idempotency_key=idempotency_key,
                         request_hash=request_hash,
+                        intent=None if intent is None else intent_to_plain(intent),
                         created_at=now,
                         updated_at=now,
                     )
@@ -191,6 +306,7 @@ class SqlRunRepository:
         *,
         degraded_reasons: Sequence[str] = (),
         error_code: str | None = None,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
@@ -199,8 +315,8 @@ class SqlRunRepository:
                 raise StaleStatus(expected, actual)
             transition(actual, target)
             stored = await _append(connection, run_id, events, now)
-
-            changes: dict[str, Any] = {"status": target.value, "updated_at": now}
+            changes = await _insert_records(connection, run_id, records)
+            changes.update(status=target.value, updated_at=now)
             if is_terminal(target):
                 changes["completed_at"] = now
             if degraded_reasons:
@@ -211,7 +327,12 @@ class SqlRunRepository:
         return stored
 
     async def append_events(
-        self, run_id: UUID, expected: RunStatus, events: Sequence[NewEvent]
+        self,
+        run_id: UUID,
+        expected: RunStatus,
+        events: Sequence[NewEvent],
+        *,
+        records: RunRecords | None = None,
     ) -> list[StoredEvent]:
         now = datetime.now(UTC)
         async with self._engine.begin() as connection:
@@ -219,8 +340,19 @@ class SqlRunRepository:
             if actual is not expected:
                 raise StaleStatus(expected, actual)
             stored = await _append(connection, run_id, events, now)
-            await connection.execute(update(runs).where(runs.c.id == run_id).values(updated_at=now))
+            changes = await _insert_records(connection, run_id, records)
+            changes.update(updated_at=now)
+            await connection.execute(update(runs).where(runs.c.id == run_id).values(**changes))
         return stored
+
+    async def stored_intent(self, run_id: UUID) -> Intent | None:
+        async with self._engine.connect() as connection:
+            row = (
+                await connection.execute(select(runs.c.intent).where(runs.c.id == run_id))
+            ).first()
+        if row is None:
+            raise RunNotFound
+        return None if row.intent is None else intent_from_plain(row.intent)
 
     async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
         async with self._engine.connect() as connection:
@@ -283,3 +415,49 @@ class SqlRunRepository:
                 .where(runs.c.id == run_id, runs.c.lease_owner == owner)
                 .values(lease_owner=None, lease_expires_at=None)
             )
+
+    async def expired_runs(
+        self, now: datetime, *, unleased_grace_s: float, limit: int
+    ) -> list[UUID]:
+        async with self._engine.connect() as connection:
+            rows = await connection.execute(
+                select(runs.c.id)
+                .where(_abandoned(now, unleased_grace_s))
+                .order_by(runs.c.updated_at, runs.c.id)
+                .limit(limit)
+            )
+            return [row.id for row in rows]
+
+    async def fail_interrupted(
+        self, run_id: UUID, now: datetime, *, unleased_grace_s: float
+    ) -> bool:
+        async with self._engine.begin() as connection:
+            actual = await _lock_status(connection, run_id)
+            # The row is locked: what is read now cannot change before this commits.
+            still_abandoned = (
+                await connection.execute(
+                    select(runs.c.id).where(runs.c.id == run_id, _abandoned(now, unleased_grace_s))
+                )
+            ).first()
+            if still_abandoned is None:
+                return False
+            transition(actual, RunStatus.FAILED)
+            await _append(
+                connection,
+                run_id,
+                [NewEvent(type="run.failed", data={"code": "interrupted", "retryable": True})],
+                now,
+            )
+            await connection.execute(
+                update(runs)
+                .where(runs.c.id == run_id)
+                .values(
+                    status=RunStatus.FAILED.value,
+                    error_code="interrupted",
+                    completed_at=now,
+                    updated_at=now,
+                    lease_owner=None,
+                    lease_expires_at=None,
+                )
+            )
+        return True

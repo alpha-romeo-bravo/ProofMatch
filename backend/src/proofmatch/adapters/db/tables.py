@@ -4,10 +4,34 @@ The schema itself is created by migrations; these definitions only describe
 it so queries can be built without writing SQL by hand.
 """
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, Table, Text, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    Integer,
+    MetaData,
+    Numeric,
+    Table,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 
-__all__ = ["metadata", "run_events", "runs", "sessions"]
+__all__ = [
+    "exclusions",
+    "loan_products",
+    "metadata",
+    "partner_calls",
+    "partners",
+    "product_documents",
+    "product_versions",
+    "quotes",
+    "rankings",
+    "run_events",
+    "runs",
+    "sessions",
+]
 
 metadata = MetaData()
 
@@ -51,4 +75,118 @@ run_events = Table(
     Column("schema_version", Integer, nullable=False),
     Column("payload", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+partners = Table(
+    "partners",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("key", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+loan_products = Table(
+    "loan_products",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("partner_id", UUID(as_uuid=True), nullable=False),
+    Column("key", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+product_versions = Table(
+    "product_versions",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("product_id", UUID(as_uuid=True), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("is_current", Boolean, nullable=False),
+    Column("effective_from", DateTime(timezone=True), nullable=False),
+    Column("min_amount_cents", BigInteger, nullable=False),
+    Column("max_amount_cents", BigInteger, nullable=False),
+    Column("terms_months", ARRAY(Integer), nullable=False),
+    Column("min_credit_band", Text, nullable=False),
+    Column("min_annual_income_cents", BigInteger, nullable=False),
+    Column("max_dti", Numeric(4, 3), nullable=False),
+    Column("allowed_states", ARRAY(Text), nullable=False),
+    Column("allowed_purposes", ARRAY(Text), nullable=False),
+    Column("allowed_employment", ARRAY(Text), nullable=False),
+    Column("rate_min", Numeric(6, 3), nullable=False),
+    Column("rate_max", Numeric(6, 3), nullable=False),
+    Column("fee_pct_min", Numeric(6, 3), nullable=False),
+    Column("fee_pct_max", Numeric(6, 3), nullable=False),
+    Column("prepayment_penalty", Boolean, nullable=False),
+    Column("late_fee_cents", BigInteger, nullable=False),
+    Column("sponsored", Boolean, nullable=False),
+)
+
+product_documents = Table(
+    "product_documents",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("product_version_id", UUID(as_uuid=True), nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("tags", ARRAY(Text), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+partner_calls = Table(
+    "partner_calls",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("partner_id", UUID(as_uuid=True), nullable=False),
+    Column("outcome", Text, nullable=False),
+    Column("latency_ms", Integer, nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("cache_hit", Boolean, nullable=False, server_default=text("false")),
+    Column("error_code", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+)
+
+quotes = Table(
+    "quotes",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("partner_id", UUID(as_uuid=True), nullable=False),
+    Column("product_version_id", UUID(as_uuid=True), nullable=False),
+    Column("amount_cents", BigInteger, nullable=False),
+    Column("term_months", Integer, nullable=False),
+    Column("interest_rate", Numeric(6, 3), nullable=False),
+    Column("apr", Numeric(6, 3), nullable=False),
+    Column("monthly_payment_cents", BigInteger, nullable=False),
+    Column("total_cost_cents", BigInteger, nullable=False),
+    Column("fee_cents", BigInteger, nullable=False),
+    Column("net_received_cents", BigInteger, nullable=False),
+    Column("prepayment_penalty", Boolean, nullable=False),
+    Column("late_fee_cents", BigInteger, nullable=False),
+    Column("match_status", Text, nullable=False),
+    Column("sponsored", Boolean, nullable=False),
+    Column("raw", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+)
+
+rankings = Table(
+    "rankings",
+    metadata,
+    Column("quote_id", UUID(as_uuid=True), primary_key=True),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("rank", Integer, nullable=False),
+    Column("score", Numeric(6, 4), nullable=False),
+    Column("components", JSONB, nullable=False),
+    Column("ranker_version", Text, nullable=False),
+)
+
+exclusions = Table(
+    "exclusions",
+    metadata,
+    Column("run_id", UUID(as_uuid=True), primary_key=True),
+    Column("product_version_id", UUID(as_uuid=True), primary_key=True),
+    Column("reason_codes", ARRAY(Text), nullable=False),
 )

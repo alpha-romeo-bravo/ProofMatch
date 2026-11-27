@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE_VARIABLE = "PROOFMATCH_ENV_FILE"
@@ -47,12 +47,30 @@ class Settings(BaseSettings):
     session_secret: SecretStr = Field(min_length=32)
     log_level: str = "INFO"
     log_format: Literal["json", "console"] = "json"
-    #: Multiplies the demo partner latencies: 1.0 in development, 0 for instant runs.
-    fake_latency_scale: float = Field(default=1.0, ge=0)
     #: Names this process as the owner of the run leases it takes.
     instance_id: str = Field(default_factory=lambda: f"api-{uuid4().hex[:12]}", min_length=1)
     #: Seconds an idle event stream waits before sending a keep-alive comment.
     heartbeat_s: float = Field(default=15.0, gt=0)
+    #: Longest one request to a partner may take, in seconds.
+    partner_timeout_s: float = Field(default=2.5, gt=0)
+    #: Longest the whole fan-out to partners may take, retries included, in seconds.
+    partner_deadline_s: float = Field(default=4.0, gt=0)
+    #: Extra attempts after a transient failure (connection error, timeout, HTTP 5xx).
+    partner_retries: int = Field(default=1, ge=0, le=3)
+    #: Consecutive failed calls to one partner before its breaker opens.
+    breaker_failures: int = Field(default=5, ge=1)
+    #: Seconds a partner's breaker stays open before one probe call is allowed.
+    breaker_open_s: float = Field(default=30.0, gt=0)
+    #: Most requests in flight to one partner at once (each partner has its own limit).
+    partner_concurrency: int = Field(default=8, ge=1)
+    #: Seconds between sweeps that fail runs a dead process left in progress.
+    sweep_interval_s: float = Field(default=15.0, gt=0)
+
+    @model_validator(mode="after")
+    def _deadline_covers_one_timeout(self) -> "Settings":
+        if self.partner_deadline_s < self.partner_timeout_s:
+            raise ValueError("partner_deadline_s must be at least partner_timeout_s")
+        return self
 
 
 @lru_cache

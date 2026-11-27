@@ -1,20 +1,25 @@
 """Composition root: the only place concrete adapters are wired to the API."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
 from proofmatch.adapters.clock import SystemClock
+from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
-from proofmatch.adapters.fake_pipeline import FakeMatchPipeline
+from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
+from proofmatch.adapters.stub_intent import StubIntentSource
 from proofmatch.api.app import create_app
+from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.readiness import NamedProbe
+from proofmatch.application.sweeper import Sweeper
 from proofmatch.config.settings import get_settings
 from proofmatch.observability.logging import configure_logging
 
@@ -24,15 +29,24 @@ _engine = create_engine(_settings)
 _redis = create_redis(_settings)
 _clock = SystemClock()
 _repository = SqlRunRepository(_engine)
+_gateway = HttpPartnerGateway(_settings)
 _bus = InProcessEventBus()
 _executor = InProcessRunExecutor(
     RunOrchestrator(
         repository=_repository,
         bus=_bus,
         clock=_clock,
-        pipeline=FakeMatchPipeline(clock=_clock, latency_scale=_settings.fake_latency_scale),
+        pipeline=MatchingPipeline(
+            intents=StubIntentSource(_repository),
+            catalog=SqlCatalogRepository(_engine),
+            gateway=_gateway,
+            partner_deadline_s=_settings.partner_deadline_s,
+        ),
         instance_id=_settings.instance_id,
     )
+)
+_sweeper = Sweeper(
+    repository=_repository, bus=_bus, clock=_clock, interval_s=_settings.sweep_interval_s
 )
 
 #: How long shutdown waits for running work before interrupting it.
@@ -41,10 +55,15 @@ _SHUTDOWN_GRACE_S = 5.0
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    sweeping = asyncio.create_task(_sweeper.run_forever())
     try:
         yield
     finally:
+        sweeping.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeping
         await _executor.shutdown(_SHUTDOWN_GRACE_S)
+        await _gateway.aclose()
         await _redis.aclose()
         await _engine.dispose()
 

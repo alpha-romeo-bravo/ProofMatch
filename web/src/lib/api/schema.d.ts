@@ -118,10 +118,14 @@ export interface components {
              */
             run_id: string;
         };
-        /** CreateRunRequest */
+        /**
+         * CreateRunRequest
+         * @description Exactly one of ``message`` (free text) and ``intent`` (already structured).
+         */
         CreateRunRequest: {
+            intent?: components["schemas"]["IntentRequest"] | null;
             /** Message */
-            message: string;
+            message?: string | null;
         };
         /** CreateRunResponse */
         CreateRunResponse: {
@@ -131,6 +135,16 @@ export interface components {
              */
             run_id: string;
         };
+        /**
+         * CreditBand
+         * @enum {string}
+         */
+        CreditBand: "excellent" | "good" | "fair" | "poor" | "unsure";
+        /**
+         * Employment
+         * @enum {string}
+         */
+        Employment: "employed" | "self_employed" | "retired" | "unemployed" | "student";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -179,6 +193,37 @@ export interface components {
              */
             type: "intent.parsed";
         };
+        /**
+         * IntentRequest
+         * @description A loan request with every required field given. Amounts are whole cents.
+         */
+        IntentRequest: {
+            /** Amount Cents */
+            amount_cents: number;
+            /** Annual Income Cents */
+            annual_income_cents: number;
+            credit_band: components["schemas"]["CreditBand"];
+            /** Current Debt Apr */
+            current_debt_apr?: string | null;
+            employment: components["schemas"]["Employment"];
+            /** Max Monthly Payment Cents */
+            max_monthly_payment_cents?: number | null;
+            /** Monthly Debt Cents */
+            monthly_debt_cents?: number | null;
+            /** Preferred Term Months */
+            preferred_term_months?: number | null;
+            purpose: components["schemas"]["Purpose"];
+            /** State */
+            state: string;
+        };
+        /**
+         * NoMatch
+         * @description Why no offer was produced: how many products each rule excluded.
+         */
+        NoMatch: {
+            /** Reason Counts */
+            reason_counts: components["schemas"]["ReasonCount"][];
+        };
         /** OfferSummary */
         OfferSummary: {
             /**
@@ -197,10 +242,16 @@ export interface components {
             net_received_cents: number;
             /** Partner Display Name */
             partner_display_name: string;
+            /** Partner Key */
+            partner_key: string;
             /** Quote Id */
             quote_id: string;
             /** Rank */
             rank: number;
+            /** Score Components */
+            score_components?: {
+                [key: string]: string;
+            } | null;
             /** Sponsored */
             sponsored: boolean;
             /** Term Months */
@@ -233,6 +284,13 @@ export interface components {
              * @enum {string}
              */
             type: "offers.ranked";
+        };
+        /** PartnerContact */
+        PartnerContact: {
+            /** Display Name */
+            display_name: string;
+            /** Partner Key */
+            partner_key: string;
         };
         /** PartnerFailedData */
         PartnerFailedData: {
@@ -295,6 +353,35 @@ export interface components {
             type: "partner.responded";
         };
         /**
+         * PartnersContactedData
+         * @description The partners about to be asked for quotes. Empty when no product is eligible.
+         */
+        PartnersContactedData: {
+            /** Partners */
+            partners: components["schemas"]["PartnerContact"][];
+        };
+        /** PartnersContactedEvent */
+        PartnersContactedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["PartnersContactedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "partners.contacted";
+        };
+        /**
          * ProblemDetails
          * @description Shape of every error body, for the OpenAPI document.
          */
@@ -315,6 +402,11 @@ export interface components {
              */
             type: string;
         };
+        /**
+         * Purpose
+         * @enum {string}
+         */
+        Purpose: "debt_consolidation" | "home_improvement" | "major_purchase" | "medical" | "other";
         /** ReadinessResponse */
         ReadinessResponse: {
             /** Checks */
@@ -327,10 +419,18 @@ export interface components {
              */
             status: "ready" | "not_ready";
         };
+        /** ReasonCount */
+        ReasonCount: {
+            /** Count */
+            count: number;
+            /** Reason Code */
+            reason_code: string;
+        };
         /** RunCompletedData */
         RunCompletedData: {
             /** Degraded Reasons */
             degraded_reasons: string[];
+            no_match?: components["schemas"]["NoMatch"] | null;
             /**
              * Status
              * @enum {string}
@@ -358,7 +458,7 @@ export interface components {
              */
             type: "run.completed";
         };
-        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
+        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
         /** RunFailedData */
         RunFailedData: {
             /** Code */
@@ -392,7 +492,7 @@ export interface components {
             /** Degraded Reasons */
             degraded_reasons: string[];
             /** Events */
-            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
             /**
              * Run Id
              * Format: uuid

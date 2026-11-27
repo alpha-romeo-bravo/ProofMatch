@@ -1,0 +1,80 @@
+// Failure drills. They need the stack started with compose.drills.yaml (one slow
+// lender, a fast sweeper) and restart a service, so they run only through
+// `pnpm e2e:drills`, one test at a time.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { expect, test, type Page } from "@playwright/test";
+
+const MESSAGE =
+  "I want $8,000 to pay off two cards. I make about 4k a month, credit is fair, I live in Texas.";
+const API_READY_URL = "http://127.0.0.1:8000/readyz";
+const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const COMPOSE = ["compose", "-f", "compose.yaml", "-f", "compose.drills.yaml"];
+
+test.describe.configure({ mode: "serial" });
+
+const offerCards = (page: Page) =>
+  page.getByRole("list", { name: "Ranked offers" }).getByRole("article");
+
+async function ask(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("What do you need?").fill(MESSAGE);
+  await page.getByRole("button", { name: "Find offers" }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/);
+}
+
+function compose(...args: string[]) {
+  execFileSync("docker", [...COMPOSE, ...args], { cwd: REPO_ROOT, stdio: "inherit" });
+}
+
+async function waitForApi(timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(API_READY_URL, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) return;
+    } catch {
+      // Not up yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  throw new Error(`The API was not ready at ${API_READY_URL} within ${timeoutMs} ms`);
+}
+
+test("drill: one slow lender leaves a degraded run with offers", async ({ page }) => {
+  await ask(page);
+
+  await expect(page.getByText("5 of 6 lenders replied")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Cindergale did not reply.")).toBeVisible();
+  await expect(
+    page.getByText("Some lenders did not reply, so these results may be incomplete."),
+  ).toBeVisible();
+  expect(await offerCards(page).count()).toBeGreaterThanOrEqual(1);
+});
+
+test("drill: an API killed mid-run ends in the interrupted view", async ({ page }) => {
+  test.setTimeout(240_000);
+  await ask(page);
+  await expect(
+    page.locator("[data-partner-dot]:not([data-partner-dot=waiting])").first(),
+  ).toBeVisible();
+
+  try {
+    // SIGKILL: the graceful shutdown path never gets to settle the run.
+    compose("kill", "api");
+  } finally {
+    compose("start", "api");
+  }
+  await waitForApi(90_000);
+  await page.reload();
+
+  await expect(
+    page.getByRole("alert").filter({ hasText: "This search did not finish" }),
+  ).toBeVisible({ timeout: 90_000 });
+  await expect(
+    page.getByText(
+      "This search was interrupted before it finished. Start it again to see your offers.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+});

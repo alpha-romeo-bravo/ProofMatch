@@ -1,15 +1,15 @@
 """Run endpoints: create a run and read its snapshot."""
 
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID
 
 import structlog
 from fastapi import APIRouter, Depends, Header, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from proofmatch.api.errors import AppError, ProblemDetails
 from proofmatch.api.session import CurrentSession, session_hash
-from proofmatch.application.events import RunEvent
+from proofmatch.application.events import DecimalStr, RunEvent
 from proofmatch.application.ports import (
     EventBus,
     IdempotencyConflict,
@@ -21,10 +21,12 @@ from proofmatch.application.runs import (
     IdempotencyKeyInvalid,
     IdempotencyKeyMissing,
     InvalidMessage,
+    InvalidRunRequest,
     RunAlreadyFinished,
     RunService,
 )
 from proofmatch.config.settings import Settings
+from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose
 from proofmatch.domain.run_state import RunStatus
 from proofmatch.observability.context import bind_run
 
@@ -32,6 +34,7 @@ __all__ = [
     "CancelRunResponse",
     "CreateRunRequest",
     "CreateRunResponse",
+    "IntentRequest",
     "RunSnapshotResponse",
     "build_runs_router",
 ]
@@ -39,8 +42,63 @@ __all__ = [
 _log = structlog.get_logger(__name__)
 
 
+# Generous ceilings that keep every value inside the database column types.
+_MAX_CENTS = 10**12
+_MAX_TERM_MONTHS = 600
+_MAX_RATE_PCT = 1000
+
+_Cents = Annotated[int, Field(strict=True, ge=0, le=_MAX_CENTS)]
+_PositiveCents = Annotated[int, Field(strict=True, ge=1, le=_MAX_CENTS)]
+_Months = Annotated[int, Field(strict=True, ge=1, le=_MAX_TERM_MONTHS)]
+
+
+class IntentRequest(BaseModel):
+    """A loan request with every required field given. Amounts are whole cents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_cents: _PositiveCents
+    purpose: Purpose
+    credit_band: CreditBand
+    annual_income_cents: _Cents
+    employment: Employment
+    state: str = Field(min_length=2, max_length=2)
+    monthly_debt_cents: _Cents | None = None
+    preferred_term_months: _Months | None = None
+    max_monthly_payment_cents: _PositiveCents | None = None
+    current_debt_apr: DecimalStr | None = None
+
+    def to_intent(self) -> Intent:
+        """The domain intent; raises ``ValueError`` for a value the domain rejects."""
+        if self.current_debt_apr is not None and not 0 <= self.current_debt_apr <= _MAX_RATE_PCT:
+            raise ValueError("current_debt_apr out of range")
+        return Intent(
+            amount_cents=self.amount_cents,
+            purpose=self.purpose,
+            credit_band=self.credit_band,
+            annual_income_cents=self.annual_income_cents,
+            employment=self.employment,
+            state=self.state,
+            monthly_debt_cents=self.monthly_debt_cents,
+            preferred_term_months=self.preferred_term_months,
+            max_monthly_payment_cents=self.max_monthly_payment_cents,
+            current_debt_apr=self.current_debt_apr,
+        )
+
+
 class CreateRunRequest(BaseModel):
-    message: str
+    """Exactly one of ``message`` (free text) and ``intent`` (already structured)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str | None = None
+    intent: IntentRequest | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.message is None) == (self.intent is None):
+            raise ValueError("send exactly one of message and intent")
+        return self
 
 
 class CreateRunResponse(BaseModel):
@@ -116,7 +174,13 @@ def build_runs_router() -> APIRouter:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> CreateRunResponse:
         try:
-            result = await service.create(session_id, idempotency_key, body.message)
+            intent = None if body.intent is None else body.intent.to_intent()
+        except ValueError:
+            raise AppError("invalid_request", 422, "The request could not be processed") from None
+        try:
+            result = await service.create(session_id, idempotency_key, body.message, intent=intent)
+        except InvalidRunRequest:
+            raise AppError("invalid_request", 422, "The request could not be processed") from None
         except IdempotencyKeyMissing:
             raise AppError(
                 "idempotency_key_required", 400, "An Idempotency-Key header is required"

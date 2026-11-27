@@ -9,6 +9,16 @@ const MIN_STREAM_GAP_MS = 300;
 
 type Marks = { firstReply?: number; firstOffer?: number };
 
+/** The invented lenders in the seeded catalog. */
+const PARTNER_NAMES = [
+  "Brindlewick",
+  "Saltmarrow",
+  "Fernhollow",
+  "Cindergale",
+  "Mossquill",
+  "Larkspindle",
+];
+
 const askBox = (page: Page) => page.getByLabel("What do you need?");
 const findOffers = (page: Page) => page.getByRole("button", { name: "Find offers" });
 const offerCards = (page: Page) =>
@@ -33,8 +43,13 @@ async function ask(page: Page, message = MESSAGE) {
 
 async function expectFinishedRun(page: Page) {
   await expect(offerCards(page)).toHaveCount(3);
-  await expect(page.getByText("5 of 6 lenders replied")).toBeVisible();
-  await expect(page.getByText("Some lenders did not reply", { exact: false })).toBeVisible();
+  await expect(page.getByText("6 of 6 lenders replied")).toBeVisible();
+  await expect(page.getByText("Some lenders did not reply", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("did not reply.")).toHaveCount(0);
+  const names = await offerCards(page).getByRole("heading").allTextContents();
+  for (const name of names) {
+    expect(PARTNER_NAMES.some((partner) => name.includes(partner))).toBe(true);
+  }
 }
 
 // The first visit to a route compiles it in development, which can finish a
@@ -70,7 +85,6 @@ test("journey: message to ranked offers streams incrementally", async ({ page },
   await ask(page);
   await expectFinishedRun(page);
   await expect(page.getByText("Demo data").first()).toBeVisible();
-  await expect(page.getByText("Demo lender F did not reply.")).toBeVisible();
 
   const marks = await page.evaluate(() => (window as unknown as { __marks: Marks }).__marks);
   expect(marks.firstReply, "the page never showed '1 of 6 lenders replied'").toBeDefined();
@@ -89,10 +103,38 @@ test("journey: reload mid-run resumes without duplicates", async ({ page }) => {
 
   await expectFinishedRun(page);
   await expect(page.locator("[data-partner-dot]")).toHaveCount(6);
-  await expect(page.locator("[data-partner-dot=responded]")).toHaveCount(5);
-  await expect(page.locator("[data-partner-dot=failed]")).toHaveCount(1);
+  await expect(page.locator("[data-partner-dot=responded]")).toHaveCount(6);
+  await expect(page.locator("[data-partner-dot=failed]")).toHaveCount(0);
   const names = await offerCards(page).getByRole("heading").allTextContents();
   expect(new Set(names).size).toBe(3);
+});
+
+test("journey: no match shows reasons", async ({ page }) => {
+  await page.goto("/");
+  // Alaska is not offered by any lender in the seeded catalog.
+  const created = await page.request.post("/api/runs", {
+    headers: { "idempotency-key": crypto.randomUUID() },
+    data: {
+      intent: {
+        amount_cents: 800_000,
+        purpose: "debt_consolidation",
+        credit_band: "fair",
+        annual_income_cents: 4_800_000,
+        employment: "employed",
+        state: "AK",
+      },
+    },
+  });
+  expect(created.status()).toBe(202);
+  const { run_id: runId } = (await created.json()) as { run_id: string };
+
+  await page.goto(`/runs/${runId}`);
+  await expect(page.getByRole("heading", { name: "No offers matched" })).toBeVisible();
+  await expect(page.getByText("Not offered in your state")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start a new search" })).toHaveAttribute("href", "/");
+  await expect(page.getByText("lenders replied")).toHaveCount(0);
+  await expect(page.locator("[data-partner-dot]")).toHaveCount(0);
+  await expect(offerCards(page)).toHaveCount(0);
 });
 
 test("journey: keyboard only", async ({ page }) => {
