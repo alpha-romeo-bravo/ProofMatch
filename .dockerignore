@@ -1,31 +1,29 @@
-# Keep the build context small and keep local-only material out of images.
-.git
-.gitignore
-.gitattributes
-.gitleaks.toml
-.editorconfig
-.vscode
-.claude
-.local
-.env
-.env.*
-!.env.example
+# Allow-list: only the files the images are built from enter the build context.
+*
 
+!package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/.python-version
+!backend/alembic.ini
+!backend/src/
+!backend/migrations/
+
+!web/
+
+# Generated, cached or test-only files inside the allowed folders.
 **/node_modules
-**/.venv
 **/__pycache__
 **/*.py[cod]
-**/.mypy_cache
-**/.ruff_cache
-**/.pytest_cache
-**/.hypothesis
-**/.coverage
-**/htmlcov
+**/.env
+**/.env.*
+**/*.tsbuildinfo
 web/.next
 web/out
 web/test-results
 web/playwright-report
 web/coverage
-**/*.tsbuildinfo
-backend/tests
 web/tests
