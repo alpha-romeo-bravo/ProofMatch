@@ -28,7 +28,8 @@ async def test_one_structured_call_answers() -> None:
         instructions="Reply with ok set to true.",
         untrusted=(UntrustedBlock(label="note", text="Synthetic test text."),),
         schema={"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
-        max_output_tokens=64,
+        # Thinking tokens count toward the output limit.
+        max_output_tokens=1024,
         timeout_s=15.0,
     )
     print(f"planned model calls: {PLANNED_CALLS}")
