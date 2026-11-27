@@ -23,6 +23,7 @@ from proofmatch.application.ports import (
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
@@ -117,6 +118,7 @@ class _Row:
     updated_at: datetime = EPOCH
     intent: Intent | None = None
     redaction: Redaction | None = None
+    partial_intent: IntentDraft | None = None
     events: list[StoredEvent] = field(default_factory=list)
     records: list[RunRecords] = field(default_factory=list)
 
@@ -195,6 +197,8 @@ class InMemoryRunRepository:
         stored = self._append(row, events)
         if records is not None:
             row.records.append(records)
+            if records.partial_intent is not None:
+                row.partial_intent = records.partial_intent
         row.status = target
         row.updated_at = self._clock.now()
         if degraded_reasons:
@@ -222,6 +226,10 @@ class InMemoryRunRepository:
 
     async def stored_intent(self, run_id: uuid.UUID) -> Intent | None:
         return self._row(run_id).intent
+
+    async def redacted_message(self, run_id: uuid.UUID) -> str | None:
+        redaction = self._row(run_id).redaction
+        return None if redaction is None else redaction.text
 
     async def events_after(self, run_id: uuid.UUID, after_seq: int) -> list[StoredEvent]:
         return [event for event in self._row(run_id).events if event.seq > after_seq]
@@ -279,6 +287,9 @@ class InMemoryRunRepository:
     # Inspection helpers for tests.
     def redaction_of(self, run_id: uuid.UUID) -> Redaction | None:
         return self._row(run_id).redaction
+
+    def partial_intent_of(self, run_id: uuid.UUID) -> IntentDraft | None:
+        return self._row(run_id).partial_intent
 
     def status_of(self, run_id: uuid.UUID) -> RunStatus:
         return self._row(run_id).status

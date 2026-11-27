@@ -158,6 +158,59 @@ export interface components {
              */
             status: "ok";
         };
+        /** InputChoice */
+        InputChoice: {
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * InputQuestion
+         * @description One fixed question. ``choices`` is empty unless ``kind`` is ``choice``.
+         */
+        InputQuestion: {
+            /** Choices */
+            choices: components["schemas"]["InputChoice"][];
+            /** Field */
+            field: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "choice" | "money" | "state";
+            /** Prompt */
+            prompt: string;
+        };
+        /**
+         * InputRequestedData
+         * @description What the run still needs from the person before it can match.
+         */
+        InputRequestedData: {
+            /** Questions */
+            questions: components["schemas"]["InputQuestion"][];
+        };
+        /** InputRequestedEvent */
+        InputRequestedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["InputRequestedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "input.requested";
+        };
         /** IntentChip */
         IntentChip: {
             /** Field */
@@ -498,7 +551,7 @@ export interface components {
              */
             type: "run.completed";
         };
-        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
+        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
         /** RunFailedData */
         RunFailedData: {
             /** Code */
@@ -532,7 +585,7 @@ export interface components {
             /** Degraded Reasons */
             degraded_reasons: string[];
             /** Events */
-            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
             /**
              * Run Id
              * Format: uuid

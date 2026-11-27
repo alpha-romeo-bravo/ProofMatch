@@ -18,8 +18,9 @@ from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
 from proofmatch.adapters.llm import GeminiProvider, build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
-from proofmatch.adapters.stub_intent import StubIntentSource
 from proofmatch.api.app import create_app
+from proofmatch.application.extraction import Extractor
+from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import EmbedderUnavailable
@@ -53,7 +54,7 @@ _executor = InProcessRunExecutor(
         bus=_bus,
         clock=_clock,
         pipeline=MatchingPipeline(
-            intents=StubIntentSource(_repository),
+            intents=RunIntentSource(_repository, Extractor(_llm, model=_settings.llm_model)),
             catalog=SqlCatalogRepository(_engine),
             gateway=_gateway,
             partner_deadline_s=_settings.partner_deadline_s,

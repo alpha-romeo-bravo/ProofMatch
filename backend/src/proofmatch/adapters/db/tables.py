@@ -63,6 +63,7 @@ runs = Table(
     Column("redacted_message", Text),
     Column("redaction_summary", JSONB),
     Column("intent", JSONB),
+    Column("partial_intent", JSONB),
     Column("degraded_reasons", ARRAY(Text), nullable=False),
     Column("error_code", Text),
     Column("catalog_version", Text),

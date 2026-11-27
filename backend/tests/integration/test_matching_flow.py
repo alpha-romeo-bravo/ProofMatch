@@ -1,38 +1,24 @@
 """Whole runs through the API: real database, real gateway, in-process partner simulator."""
 
-import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 
-import httpx
 import pytest
-from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from partner_sim.app import create_app as create_simulator
 from partner_sim.faults import Fault
-from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
-from proofmatch.adapters.db.run_repository import SqlRunRepository
-from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
-from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
-from proofmatch.adapters.partners.gateway import HttpPartnerGateway
-from proofmatch.adapters.stub_intent import StubIntentSource
-from proofmatch.api.app import create_app
-from proofmatch.application.matching import MatchingPipeline
-from proofmatch.application.orchestrator import RunOrchestrator
-from proofmatch.config.settings import Settings
 from proofmatch.seed.generator import UNSERVED_STATES, generate_catalog
-from proofmatch.seed.loader import load_catalog
+from tests.integration.flow import Stack, events_of, run_to_end, scalar
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
-SettingsFactory = Callable[..., Settings]
 PARTNER_KEYS = [partner.key for partner in generate_catalog().partners]
-TERMINAL = {"COMPLETED", "COMPLETED_DEGRADED", "FAILED", "CANCELLED"}
 
+MESSAGE = (
+    "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, "
+    "credit is fair, I live in Texas."
+)
 INTENT_BODY: dict[str, object] = {
     "amount_cents": 800_000,
     "purpose": "debt_consolidation",
@@ -43,95 +29,6 @@ INTENT_BODY: dict[str, object] = {
 }
 
 
-@dataclass
-class Stack:
-    app: FastAPI
-    executor: InProcessRunExecutor
-    engine: AsyncEngine
-    gateway: HttpPartnerGateway
-    simulator_client: httpx.AsyncClient
-
-    def client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app), base_url="http://test"
-        )
-
-
-@pytest.fixture
-async def build_stack(
-    make_settings: SettingsFactory, migrated_engine: AsyncEngine, db_session: AsyncSession
-) -> AsyncIterator[Callable[..., Any]]:
-    # ``db_session`` empties every table after the test.
-    await load_catalog(migrated_engine, generate_catalog())
-    built: list[Stack] = []
-
-    async def build(
-        faults: Mapping[str, Fault] | None = None,
-        *,
-        timeout_s: float = 2.5,
-        deadline_s: float = 4.0,
-    ) -> Stack:
-        settings = make_settings(
-            instance_id="api-flow",
-            partner_timeout_s=timeout_s,
-            partner_deadline_s=deadline_s,
-            partner_retries=0,
-        )
-        simulator = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=create_simulator(faults or {})),
-            base_url="http://partner-sim",
-        )
-        gateway = HttpPartnerGateway(settings, client=simulator)
-        repository = SqlRunRepository(migrated_engine)
-        bus = InProcessEventBus()
-        orchestrator = RunOrchestrator(
-            repository=repository,
-            bus=bus,
-            clock=SystemClock(),
-            pipeline=MatchingPipeline(
-                intents=StubIntentSource(repository),
-                catalog=SqlCatalogRepository(migrated_engine),
-                gateway=gateway,
-                partner_deadline_s=settings.partner_deadline_s,
-            ),
-            instance_id=settings.instance_id,
-        )
-        executor = InProcessRunExecutor(orchestrator)
-        app = create_app(settings, [])
-        app.state.run_repository = repository
-        app.state.run_executor = executor
-        app.state.event_bus = bus
-        stack = Stack(app, executor, migrated_engine, gateway, simulator)
-        built.append(stack)
-        return stack
-
-    try:
-        yield build
-    finally:
-        for stack in built:
-            await stack.executor.shutdown(0.5)
-            await stack.simulator_client.aclose()
-
-
-async def run_to_end(
-    stack: Stack, body: dict[str, object], key: str = "idem-key-0001"
-) -> dict[str, Any]:
-    async with stack.client() as client:
-        created = await client.post("/v1/runs", json=body, headers={"Idempotency-Key": key})
-        assert created.status_code == 202
-        run_id = created.json()["run_id"]
-        async with asyncio.timeout(15):
-            while True:
-                snapshot: dict[str, Any] = (await client.get(f"/v1/runs/{run_id}")).json()
-                if snapshot["status"] in TERMINAL:
-                    return snapshot
-                await asyncio.sleep(0.02)
-
-
-def events_of(snapshot: dict[str, Any], event_type: str) -> list[dict[str, Any]]:
-    return [e["data"] for e in snapshot["events"] if e["type"] == event_type]
-
-
 def shape(offers: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     return [
         (o["rank"], o["partner_key"], o["total_cost_cents"], o["monthly_payment_cents"])
@@ -139,16 +36,11 @@ def shape(offers: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     ]
 
 
-async def scalar(engine: AsyncEngine, sql: str) -> Any:
-    async with engine.connect() as connection:
-        return (await connection.execute(text(sql))).scalar_one()
-
-
 async def test_a_message_run_matches_against_the_catalog_end_to_end(
     build_stack: Callable[..., Any],
 ) -> None:
     stack: Stack = await build_stack()
-    snapshot = await run_to_end(stack, {"message": "I need $8,000 to pay off cards"})
+    snapshot = await run_to_end(stack, {"message": MESSAGE})
 
     assert snapshot["status"] == "COMPLETED"
     assert snapshot["degraded_reasons"] == []

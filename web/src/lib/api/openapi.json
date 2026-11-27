@@ -107,6 +107,118 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "InputChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "InputChoice",
+        "type": "object"
+      },
+      "InputQuestion": {
+        "additionalProperties": false,
+        "description": "One fixed question. ``choices`` is empty unless ``kind`` is ``choice``.",
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/InputChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "choice",
+              "money",
+              "state"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "prompt",
+          "kind",
+          "choices"
+        ],
+        "title": "InputQuestion",
+        "type": "object"
+      },
+      "InputRequestedData": {
+        "additionalProperties": false,
+        "description": "What the run still needs from the person before it can match.",
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/InputQuestion"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "InputRequestedData",
+        "type": "object"
+      },
+      "InputRequestedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/InputRequestedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "input.requested",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "InputRequestedEvent",
+        "type": "object"
+      },
       "IntentChip": {
         "additionalProperties": false,
         "properties": {
@@ -917,6 +1029,7 @@
       "RunEvent": {
         "discriminator": {
           "mapping": {
+            "input.requested": "#/components/schemas/InputRequestedEvent",
             "intent.parsed": "#/components/schemas/IntentParsedEvent",
             "offers.ranked": "#/components/schemas/OffersRankedEvent",
             "partner.failed": "#/components/schemas/PartnerFailedEvent",
@@ -938,6 +1051,9 @@
           },
           {
             "$ref": "#/components/schemas/IntentParsedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/InputRequestedEvent"
           },
           {
             "$ref": "#/components/schemas/PartnersContactedEvent"
@@ -1028,6 +1144,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "input.requested": "#/components/schemas/InputRequestedEvent",
                   "intent.parsed": "#/components/schemas/IntentParsedEvent",
                   "offers.ranked": "#/components/schemas/OffersRankedEvent",
                   "partner.failed": "#/components/schemas/PartnerFailedEvent",
@@ -1049,6 +1166,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/IntentParsedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRequestedEvent"
                 },
                 {
                   "$ref": "#/components/schemas/PartnersContactedEvent"

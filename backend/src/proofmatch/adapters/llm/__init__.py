@@ -1,6 +1,7 @@
 """Model providers and the choice between them."""
 
 from proofmatch.adapters.llm.fake import FakeLLMProvider, parse_fake_faults
+from proofmatch.adapters.llm.fake_extract import extract_responder
 from proofmatch.adapters.llm.gemini import GeminiProvider
 from proofmatch.adapters.llm.replay import ReplayLLMProvider
 from proofmatch.application.ports import LLMProvider
@@ -12,7 +13,9 @@ __all__ = ["GeminiProvider", "build_provider"]
 def build_provider(settings: Settings) -> LLMProvider:
     """The provider the settings name, before any spend guard is put around it."""
     if settings.llm_provider == "fake":
-        return FakeLLMProvider({}, parse_fake_faults(settings.llm_fake_faults))
+        return FakeLLMProvider(
+            {"extract": extract_responder}, parse_fake_faults(settings.llm_fake_faults)
+        )
     if settings.llm_provider == "replay":
         return ReplayLLMProvider(settings.llm_cassette_dir)
     return GeminiProvider(settings)

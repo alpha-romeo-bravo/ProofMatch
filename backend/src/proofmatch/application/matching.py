@@ -1,6 +1,7 @@
 """The match pipeline: from an intent to ranked offers, or an honest reason for none.
 
-Stages: parse (server-written chips), prefilter the catalog (every exclusion kept with its
+Stages: parse (read the intent; stop and ask when a required field is missing; otherwise
+server-written chips), prefilter the catalog (every exclusion kept with its
 reasons), ask each partner that has an eligible product for terms concurrently, price the
 validated terms with loan math, rank deterministically, complete.
 
@@ -29,6 +30,7 @@ from proofmatch.application.orchestrator import status_event
 from proofmatch.application.ports import (
     CatalogRepository,
     ExclusionRecord,
+    IntentResolution,
     IntentSource,
     NewEvent,
     PartnerCallRecord,
@@ -46,7 +48,9 @@ from proofmatch.application.ports import (
 from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import Eligible, Excluded, check_eligibility
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import missing_required
 from proofmatch.domain.loan_math import LoanFigures, price_loan
+from proofmatch.domain.questions import Question, questions_for
 from proofmatch.domain.ranker import (
     RANKER_VERSION,
     RankableQuote,
@@ -82,6 +86,19 @@ class _Priced:
     terms: PartnerTerms
 
 
+def question_data(questions: Sequence[Question]) -> list[dict[str, Any]]:
+    """The ``input.requested`` payload for ``questions``."""
+    return [
+        {
+            "field": question.field,
+            "prompt": question.prompt,
+            "kind": question.kind,
+            "choices": [{"value": c.value, "label": c.label} for c in question.choices],
+        }
+        for question in questions
+    ]
+
+
 def _decimal_text(value: Decimal) -> str:
     return format(value, "f")
 
@@ -109,19 +126,24 @@ class MatchingPipeline:
         self._deadline_s = partner_deadline_s
 
     async def run(self, ctx: RunContext) -> None:
+        await ctx.advance(RunStatus.PARSING, [status_event(RunStatus.PARSING)])
         resolution = await self._intents.resolve(ctx.run_id)
-        intent = resolution.intent
-        # Only where the intent came from is logged, never its content.
-        _log.info("intent.resolved", intent_source=resolution.source)
+        # Only where the intent came from and how many fields failed their checks is logged,
+        # never the intent, the evidence or the message.
+        _log.info(
+            "intent.resolved", intent_source=resolution.source, dropped_fields=resolution.dropped
+        )
+        draft = resolution.draft
+        missing = missing_required(draft)
+        if missing:
+            await self._wait_for_answers(ctx, resolution, missing)
+            return
 
+        intent = draft.complete()
         products = await self._catalog.current_products()
         partners = {partner.key: partner for partner in await self._catalog.partners()}
-        await ctx.advance(
-            RunStatus.PARSING,
-            [
-                status_event(RunStatus.PARSING),
-                NewEvent("intent.parsed", {"fields": intent_chips(intent)}),
-            ],
+        await ctx.append(
+            [NewEvent("intent.parsed", {"fields": intent_chips(intent)})],
             records=RunRecords(
                 catalog_version=await self._catalog.catalog_version(), intent=intent
             ),
@@ -196,6 +218,25 @@ class MatchingPipeline:
             ),
         )
         await self._complete(ctx, degraded=degraded, no_match=None)
+
+    @staticmethod
+    async def _wait_for_answers(
+        ctx: RunContext, resolution: IntentResolution, missing: list[str]
+    ) -> None:
+        """Stop in ``NEEDS_INPUT`` with the known fields shown and the missing ones asked."""
+        draft = resolution.draft
+        chips = intent_chips(draft)
+        if chips:
+            await ctx.append([NewEvent("intent.parsed", {"fields": chips})])
+        await ctx.advance(
+            RunStatus.NEEDS_INPUT,
+            [
+                status_event(RunStatus.NEEDS_INPUT),
+                NewEvent("input.requested", {"questions": question_data(questions_for(missing))}),
+            ],
+            degraded_reasons=resolution.degraded_reasons,
+            records=RunRecords(partial_intent=draft),
+        )
 
     @staticmethod
     def _prefilter(

@@ -21,7 +21,8 @@ from proofmatch.application.ports import (
 )
 from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import quote_term
-from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose
+from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose, intent_to_plain
+from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.loan_math import price_loan
 from proofmatch.domain.run_state import RunStatus
 from tests.conftest import LogCapture
@@ -114,11 +115,15 @@ class FakeCatalog:
 
 
 class FixedIntents:
-    def __init__(self, intent: Intent, source: str = "posted") -> None:
-        self._resolution = IntentResolution(intent, source)  # type: ignore[arg-type]
+    def __init__(self, resolution: IntentResolution) -> None:
+        self._resolution = resolution
 
     async def resolve(self, run_id: uuid.UUID) -> IntentResolution:
         return self._resolution
+
+
+def posted(intent: Intent) -> IntentResolution:
+    return IntentResolution("posted", IntentDraft.from_plain(intent_to_plain(intent)))
 
 
 def quoted_terms(rules: ProductRules, intent: Intent) -> PartnerTerms:
@@ -171,14 +176,14 @@ class Harness:
         *,
         products: Sequence[ProductRules] | None = None,
         intent: Intent = INTENT,
-        source: str = "posted",
+        resolution: IntentResolution | None = None,
         gateway: FakeGateway | None = None,
     ) -> None:
         self.clock = ManualClock()
         self.repository = InMemoryRunRepository(self.clock)
         self.gateway = gateway or FakeGateway()
         pipeline = MatchingPipeline(
-            intents=FixedIntents(intent, source),
+            intents=FixedIntents(resolution or posted(intent)),
             catalog=FakeCatalog(products if products is not None else catalog_products()),
             gateway=self.gateway,
             partner_deadline_s=DEADLINE_S,
@@ -558,12 +563,80 @@ async def test_cancelling_the_run_cancels_the_calls_in_flight() -> None:
 
 
 async def test_the_intent_source_is_logged_without_the_intent(log_capture: LogCapture) -> None:
-    harness = Harness(source="stub")
+    resolution = IntentResolution(
+        "extracted", IntentDraft.from_plain(intent_to_plain(INTENT)), dropped=2
+    )
+    harness = Harness(resolution=resolution)
     await harness.run()
     records = [r for r in log_capture.records if r.get("event") == "intent.resolved"]
-    assert records
-    assert records[0]["intent_source"] == "stub"
+    assert len(records) == 1
+    assert records[0]["intent_source"] == "extracted"
+    assert records[0]["dropped_fields"] == 2
     assert "800000" not in log_capture.text
+
+
+async def test_a_draft_missing_a_field_stops_in_needs_input_with_one_question() -> None:
+    draft = replace(IntentDraft.from_plain(intent_to_plain(INTENT)), state=None)
+    harness = Harness(resolution=IntentResolution("extracted", draft))
+    run_id = await harness.run()
+
+    assert harness.repository.status_of(run_id) is RunStatus.NEEDS_INPUT
+    assert harness.repository.types_of(run_id) == [
+        "run.status",
+        "run.status",
+        "intent.parsed",
+        "run.status",
+        "input.requested",
+    ]
+    statuses = [
+        e.data["status"] for e in harness.repository.events_of(run_id) if e.type == "run.status"
+    ]
+    assert statuses == ["RECEIVED", "PARSING", "NEEDS_INPUT"]
+    chips = harness.data_of(run_id, "intent.parsed")[0]["fields"]
+    assert [c["field"] for c in chips] == [
+        "amount",
+        "purpose",
+        "annual_income",
+        "credit_band",
+        "employment",
+    ]
+    assert harness.data_of(run_id, "input.requested") == [
+        {
+            "questions": [
+                {
+                    "field": "state",
+                    "prompt": "Which state do you live in?",
+                    "kind": "state",
+                    "choices": [],
+                }
+            ]
+        }
+    ]
+    assert harness.repository.partial_intent_of(run_id) == draft
+    assert harness.repository.lease_owner_of(run_id) is None
+    assert harness.gateway.calls == []
+    assert harness.repository.records_of(run_id)[-1].intent is None
+
+
+async def test_a_run_with_nothing_read_asks_every_question_and_keeps_the_reason() -> None:
+    resolution = IntentResolution("guided", IntentDraft(), degraded_reasons=("model_unavailable",))
+    harness = Harness(resolution=resolution)
+    run_id = await harness.run()
+
+    assert harness.repository.status_of(run_id) is RunStatus.NEEDS_INPUT
+    assert harness.repository.degraded_reasons_of(run_id) == ("model_unavailable",)
+    assert "intent.parsed" not in harness.repository.types_of(run_id)
+    questions = harness.data_of(run_id, "input.requested")[0]["questions"]
+    assert [q["field"] for q in questions] == [
+        "amount",
+        "purpose",
+        "credit_band",
+        "annual_income",
+        "employment",
+        "state",
+    ]
+    assert [c["value"] for c in questions[1]["choices"]] == [p.value for p in Purpose]
+    assert harness.gateway.calls == []
 
 
 async def test_a_term_that_cannot_be_priced_is_dropped_not_fatal() -> None:

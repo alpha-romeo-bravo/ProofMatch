@@ -169,6 +169,8 @@ async def _insert_records(
         changes["catalog_version"] = records.catalog_version
     if records.intent is not None:
         changes["intent"] = intent_to_plain(records.intent)
+    if records.partial_intent is not None:
+        changes["partial_intent"] = records.partial_intent.to_plain()
     if records.exclusions:
         await connection.execute(
             insert(exclusions),
@@ -378,6 +380,16 @@ class SqlRunRepository:
         if row is None:
             raise RunNotFound
         return None if row.intent is None else intent_from_plain(row.intent)
+
+    async def redacted_message(self, run_id: UUID) -> str | None:
+        async with self._engine.connect() as connection:
+            row = (
+                await connection.execute(select(runs.c.redacted_message).where(runs.c.id == run_id))
+            ).first()
+        if row is None:
+            raise RunNotFound
+        message: str | None = row.redacted_message
+        return message
 
     async def events_after(self, run_id: UUID, after_seq: int) -> list[StoredEvent]:
         async with self._engine.connect() as connection:

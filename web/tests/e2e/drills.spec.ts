@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 
 const MESSAGE =
-  "I want $8,000 to pay off two cards. I make about 4k a month, credit is fair, I live in Texas.";
+  "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, credit is fair, I live in Texas.";
 const API_READY_URL = "http://127.0.0.1:8000/readyz";
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const COMPOSE = ["compose", "-f", "compose.yaml", "-f", "compose.drills.yaml"];

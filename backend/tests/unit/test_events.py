@@ -9,6 +9,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from proofmatch.application.events import (
     SCHEMA_VERSION,
+    InputChoice,
+    InputQuestion,
+    InputRequestedData,
+    InputRequestedEvent,
     IntentChip,
     IntentParsedData,
     IntentParsedEvent,
@@ -101,6 +105,21 @@ ALL_EVENTS: list[Any] = [
         **_envelope(7),
         type="run.failed",
         data=RunFailedData(code="internal_error", retryable=True),
+    ),
+    InputRequestedEvent(
+        **_envelope(9),
+        type="input.requested",
+        data=InputRequestedData(
+            questions=[
+                InputQuestion(
+                    field="credit_band",
+                    prompt="How would you describe your credit?",
+                    kind="choice",
+                    choices=[InputChoice(value="fair", label="Fair")],
+                ),
+                InputQuestion(field="state", prompt="Which state?", kind="state", choices=[]),
+            ]
+        ),
     ),
     PartnersContactedEvent(
         **_envelope(8),

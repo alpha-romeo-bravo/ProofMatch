@@ -14,6 +14,7 @@ from uuid import UUID
 from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import MatchStatus
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.loan_math import LoanFigures
 from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus
@@ -31,6 +32,7 @@ __all__ = [
     "IdempotencyConflict",
     "IntentResolution",
     "IntentSource",
+    "IntentSourceName",
     "LLMError",
     "LLMProvider",
     "LLMPurpose",
@@ -167,6 +169,7 @@ class RunRecords:
 
     catalog_version: str | None = None
     intent: Intent | None = None
+    partial_intent: IntentDraft | None = None
     exclusions: Sequence[ExclusionRecord] = ()
     partner_calls: Sequence[PartnerCallRecord] = ()
     quotes: Sequence[QuoteRecord] = ()
@@ -241,6 +244,10 @@ class RunRepository(Protocol):
 
     async def stored_intent(self, run_id: UUID) -> Intent | None:
         """The structured intent stored with the run, or ``None`` for a message run."""
+        ...
+
+    async def redacted_message(self, run_id: UUID) -> str | None:
+        """The redacted message the run was created from, or ``None`` for a structured run."""
         ...
 
     async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
@@ -446,17 +453,28 @@ class RunContext(Protocol):
         ...
 
 
+IntentSourceName = Literal["posted", "extracted", "guided"]
+
+
 @dataclass(frozen=True, slots=True)
 class IntentResolution:
-    """The intent a run is matched on and where it came from."""
+    """What is known of a run's intent and where it came from.
 
-    intent: Intent
-    source: Literal["posted", "stub"]
+    ``posted`` is the structured intent sent with the run, ``extracted`` is read from the
+    message, ``guided`` means nothing could be read and every question must be asked.
+    ``dropped`` counts fields the reader proposed that failed their checks.
+    ``degraded_reasons`` are recorded on the run when it has to wait for answers.
+    """
+
+    source: IntentSourceName
+    draft: IntentDraft
+    dropped: int = 0
+    degraded_reasons: tuple[str, ...] = ()
 
 
 class IntentSource(Protocol):
     async def resolve(self, run_id: UUID) -> IntentResolution:
-        """The intent for the run: the structured one posted with it, else a stand-in's."""
+        """The intent for the run: the posted one, else what the message says."""
         ...
 
 

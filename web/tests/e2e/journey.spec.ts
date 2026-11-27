@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 const MESSAGE =
-  "I want $8,000 to pay off two cards. I make about 4k a month, credit is fair, I live in Texas.";
+  "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, credit is fair, I live in Texas.";
 
 /** Least gap, in milliseconds, between the first lender reply and the first offer. */
 const MIN_STREAM_GAP_MS = 300;

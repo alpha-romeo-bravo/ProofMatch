@@ -29,6 +29,10 @@ __all__ = [
     "SCHEMA_VERSION",
     "Cents",
     "DecimalStr",
+    "InputChoice",
+    "InputQuestion",
+    "InputRequestedData",
+    "InputRequestedEvent",
     "IntentChip",
     "IntentParsedData",
     "IntentParsedEvent",
@@ -114,6 +118,26 @@ class RunStatusData(_Model):
 
 class IntentParsedData(_Model):
     fields: list[IntentChip]
+
+
+class InputChoice(_Model):
+    value: str
+    label: str
+
+
+class InputQuestion(_Model):
+    """One fixed question. ``choices`` is empty unless ``kind`` is ``choice``."""
+
+    field: str
+    prompt: str
+    kind: Literal["choice", "money", "state"]
+    choices: list[InputChoice]
+
+
+class InputRequestedData(_Model):
+    """What the run still needs from the person before it can match."""
+
+    questions: list[InputQuestion]
 
 
 class PartnerContact(_Model):
@@ -213,6 +237,11 @@ class IntentParsedEvent(_Envelope):
     data: IntentParsedData
 
 
+class InputRequestedEvent(_Envelope):
+    type: Literal["input.requested"]
+    data: InputRequestedData
+
+
 class PartnersContactedEvent(_Envelope):
     type: Literal["partners.contacted"]
     data: PartnersContactedData
@@ -247,6 +276,7 @@ RunEvent = Annotated[
     RunStatusEvent
     | RedactionAppliedEvent
     | IntentParsedEvent
+    | InputRequestedEvent
     | PartnersContactedEvent
     | PartnerRespondedEvent
     | PartnerFailedEvent
