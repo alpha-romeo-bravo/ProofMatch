@@ -1,0 +1,11 @@
+# The model-off drill. Layer this over compose.yaml and compose.drills.yaml:
+#   docker compose -f compose.yaml -f compose.drills.yaml -f compose.drills.model-off.yaml up -d --wait
+# Reading a message and writing explanations both fail, as they do when the model is down. The
+# fake provider is chosen here, whatever .env says, and the key is blanked, so nothing live is called.
+
+services:
+  api:
+    environment:
+      PROOFMATCH_LLM_PROVIDER: fake
+      GEMINI_API_KEY: ""
+      LLM_FAKE_FAULTS: '{"extract":"unavailable","explain":"unavailable"}'

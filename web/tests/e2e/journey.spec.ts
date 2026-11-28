@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const MESSAGE =
   "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, credit is fair, I live in Texas.";
@@ -46,9 +46,35 @@ async function expectFinishedRun(page: Page) {
   await expect(page.getByText("6 of 6 lenders replied")).toBeVisible();
   await expect(page.getByText("Some lenders did not reply", { exact: false })).toHaveCount(0);
   await expect(page.getByText("did not reply.")).toHaveCount(0);
-  const names = await offerCards(page).getByRole("heading").allTextContents();
+  const names = await offerCards(page).getByRole("heading", { level: 2 }).allTextContents();
   for (const name of names) {
     expect(PARTNER_NAMES.some((partner) => name.includes(partner))).toBe(true);
+  }
+}
+
+const MESSAGE_WITHOUT_STATE =
+  "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, credit is fair, call me on 555-123-4567.";
+
+const questionsHeading = (page: Page) => page.getByRole("heading", { name: "A few details first" });
+
+/** The claim buttons of one kind inside an offer card. */
+const claimButtons = (card: Locator, kind: "fact" | "term" | "rationale") =>
+  card.locator(`[data-claim-kind="${kind}"] > button`);
+
+/** The panel a claim button opens. */
+async function panelOf(page: Page, button: Locator): Promise<Locator> {
+  const id = await button.getAttribute("aria-controls");
+  return page.locator(`[id="${id}"]`);
+}
+
+async function expectClaimsShown(page: Page) {
+  const cards = offerCards(page);
+  await expect(cards).toHaveCount(3);
+  for (let index = 0; index < 3; index += 1) {
+    const card = cards.nth(index);
+    await expect(claimButtons(card, "rationale")).toHaveCount(1);
+    await expect(claimButtons(card, "fact")).toHaveCount(8);
+    expect(await claimButtons(card, "term").count()).toBeGreaterThanOrEqual(1);
   }
 }
 
@@ -105,7 +131,7 @@ test("journey: reload mid-run resumes without duplicates", async ({ page }) => {
   await expect(page.locator("[data-partner-dot]")).toHaveCount(6);
   await expect(page.locator("[data-partner-dot=responded]")).toHaveCount(6);
   await expect(page.locator("[data-partner-dot=failed]")).toHaveCount(0);
-  const names = await offerCards(page).getByRole("heading").allTextContents();
+  const names = await offerCards(page).getByRole("heading", { level: 2 }).allTextContents();
   expect(new Set(names).size).toBe(3);
 });
 
@@ -285,4 +311,262 @@ test.describe("message length", () => {
     await expect(page).toHaveURL(/\/runs\//);
     expect(posts).toHaveLength(1);
   });
+});
+
+test.describe("claims and their sources", () => {
+  test("every explained offer shows a rationale, terms and eight checked facts", async ({
+    page,
+  }) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    const first = offerCards(page).first();
+    await first.getByText("Checked facts").click();
+    await expect(claimButtons(first, "fact").first()).toBeVisible();
+    await expect(page.getByText("Showing standard explanations.")).toHaveCount(0);
+  });
+
+  test("opening a term shows its passage with the supporting words marked", async ({
+    page,
+  }, testInfo) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    const button = claimButtons(offerCards(page).first(), "term").first();
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await button.click();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+
+    const panel = await panelOf(page, button);
+    const mark = panel.locator("mark");
+    await expect(mark).toBeVisible();
+    const marked = (await mark.textContent()) ?? "";
+    expect(marked.length).toBeGreaterThan(0);
+    const passage = (await panel.locator("p.font-mono").textContent()) ?? "";
+    expect(passage).toContain(marked);
+    await expect(panel.getByText(/· version \d+/)).toBeVisible();
+
+    await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
+  });
+
+  test("opening a fact shows the field and its value, and only one source is open", async ({
+    page,
+  }) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    const card = offerCards(page).first();
+    await card.getByText("Checked facts").click();
+    const apr = claimButtons(card, "fact").filter({ hasText: "The APR is" });
+    await apr.click();
+    const panel = await panelOf(page, apr);
+    await expect(panel.getByText("APR", { exact: true })).toBeVisible();
+    const shown = (await apr.textContent()) ?? "";
+    const value = /The APR is ([\d.]+%)/.exec(shown)?.[1];
+    expect(value).toBeDefined();
+    await expect(panel.getByText(value!, { exact: true })).toBeVisible();
+
+    const term = claimButtons(card, "term").first();
+    await term.click();
+    await expect(term).toHaveAttribute("aria-expanded", "true");
+    await expect(apr).toHaveAttribute("aria-expanded", "false");
+    await expect(card.locator("[aria-expanded=true]")).toHaveCount(1);
+  });
+
+  test("opening the rationale shows the ranking components as percentages", async ({ page }) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    const rationale = claimButtons(offerCards(page).first(), "rationale");
+    await rationale.click();
+    const panel = await panelOf(page, rationale);
+    await expect(panel.getByText("Cost", { exact: true })).toBeVisible();
+    await expect(panel.getByText(/^\d{1,3}%$/).first()).toBeVisible();
+  });
+
+  test("a source that fails can be retried and one that is gone says so", async ({ page }) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    // Development renders twice and so asks twice: the answer follows the mode, not the call.
+    let mode: "fail" | "gone" | "pass" = "fail";
+    await page.route("**/claims/*/evidence", async (route) => {
+      if (mode === "fail") return route.fulfill({ status: 500, body: "" });
+      if (mode === "gone") return route.fulfill({ status: 404, body: "" });
+      return route.continue();
+    });
+
+    const button = claimButtons(offerCards(page).first(), "term").first();
+    await button.click();
+    await expect(page.getByText("Couldn't load the source.")).toBeVisible();
+    mode = "gone";
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText("This source is no longer available.")).toBeVisible();
+
+    mode = "pass";
+    // Closing and opening again asks once more, and this time the call goes through.
+    await button.click();
+    await button.click();
+    await expect(page.locator("mark")).toBeVisible();
+  });
+});
+
+test.describe("questions", () => {
+  test("a message with no state asks, takes the answer and shows offers", async ({ page }) => {
+    await ask(page, MESSAGE_WITHOUT_STATE);
+
+    await expect(questionsHeading(page)).toBeVisible();
+    await expect(page.getByLabel("Which state do you live in?")).toBeVisible();
+    // The phone number was masked, and the page says so without repeating it.
+    await expect(
+      page.getByText("We removed a phone number before saving your request."),
+    ).toBeVisible();
+    await expect(page.getByText("555-123-4567")).toHaveCount(0);
+    await expect(offerCards(page)).toHaveCount(0);
+
+    // An empty answer is refused where it is, and nothing is sent.
+    const answers: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/answers")) answers.push(request.url());
+    });
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText("Enter a two-letter state code, like TX.")).toBeVisible();
+    expect(answers).toEqual([]);
+
+    await page.getByLabel("Which state do you live in?").fill("tx");
+    await page.getByRole("button", { name: "Continue" }).click();
+
+    await expectFinishedRun(page);
+    await expect(questionsHeading(page)).toHaveCount(0);
+    await expectClaimsShown(page);
+    expect(answers).toHaveLength(1);
+  });
+
+  test("an example from the ask page reaches its question", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Consolidate cards" }).click();
+    await findOffers(page).click();
+    await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/);
+
+    await expect(questionsHeading(page)).toBeVisible();
+    await page.getByRole("radio", { name: "Employed", exact: true }).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expectFinishedRun(page);
+  });
+
+  test("answers that cannot be sent stay in the form and can be sent again", async ({ page }) => {
+    await ask(page, MESSAGE_WITHOUT_STATE);
+    await expect(questionsHeading(page)).toBeVisible();
+
+    const keys: (string | undefined)[] = [];
+    let calls = 0;
+    await page.route("**/api/runs/*/answers", async (route) => {
+      calls += 1;
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (calls === 1) return route.fulfill({ status: 503, body: "" });
+      return route.continue();
+    });
+
+    const state = page.getByLabel("Which state do you live in?");
+    await state.fill("TX");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText("Couldn't send your answers. Try again.")).toBeVisible();
+    await expect(state).toHaveValue("TX");
+
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expectFinishedRun(page);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  test("a run that has moved on says so", async ({ page }) => {
+    await ask(page, MESSAGE_WITHOUT_STATE);
+    await expect(questionsHeading(page)).toBeVisible();
+    await page.route("**/api/runs/*/answers", (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          code: "run_busy",
+          request_id: "x",
+        }),
+      }),
+    );
+    await page.getByLabel("Which state do you live in?").fill("TX");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText("This run has moved on.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+  });
+
+  test("a refused answer is named next to its field", async ({ page }) => {
+    await ask(page, MESSAGE_WITHOUT_STATE);
+    await expect(questionsHeading(page)).toBeVisible();
+    await page.route("**/api/runs/*/answers", (route) =>
+      route.fulfill({
+        status: 422,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          type: "about:blank",
+          title: "Invalid",
+          status: 422,
+          code: "invalid_request",
+          request_id: "x",
+          errors: [{ loc: ["body", "answers", "state"], type: "value_error" }],
+        }),
+      }),
+    );
+    const state = page.getByLabel("Which state do you live in?");
+    await state.fill("ZZ");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText("Check this answer.")).toBeVisible();
+    await expect(state).toHaveAttribute("aria-invalid", "true");
+    await expect(state).toHaveAccessibleDescription("Check this answer.");
+  });
+});
+
+test("journey: axe clean on questions and an open source", async ({ page }, testInfo) => {
+  const blocking = async () => {
+    const results = await new AxeBuilder({ page }).analyze();
+    return results.violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    );
+  };
+  const fitsScreen = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    );
+
+  await ask(page, MESSAGE_WITHOUT_STATE);
+  await expect(questionsHeading(page)).toBeVisible();
+  expect(await blocking()).toEqual([]);
+  expect(await fitsScreen()).toBe(true);
+
+  // With an error showing, too.
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Enter a two-letter state code, like TX.")).toBeVisible();
+  expect(await blocking()).toEqual([]);
+
+  await page.getByLabel("Which state do you live in?").fill("TX");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expectFinishedRun(page);
+  await expectClaimsShown(page);
+
+  const card = offerCards(page).first();
+  await card.getByText("Checked facts").click();
+  expect(await blocking()).toEqual([]);
+
+  await claimButtons(card, "term").first().click();
+  await expect(page.locator("mark")).toBeVisible();
+  expect(await blocking()).toEqual([]);
+  expect(await fitsScreen()).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
 });
