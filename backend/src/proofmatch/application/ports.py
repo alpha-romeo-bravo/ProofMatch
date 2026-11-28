@@ -14,19 +14,40 @@ from uuid import UUID
 from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import MatchStatus
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.loan_math import LoanFigures
+from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus
 
 __all__ = [
+    "AnswerBasis",
     "CancelReason",
     "CatalogRepository",
+    "ChunkHit",
+    "ChunkSearch",
+    "ClaimRecord",
     "Clock",
     "CreateResult",
+    "DailyCapReached",
+    "Embedder",
+    "EmbedderUnavailable",
     "EventBus",
+    "EvidenceReader",
+    "EvidenceSource",
     "ExclusionRecord",
+    "FactSource",
     "IdempotencyConflict",
     "IntentResolution",
     "IntentSource",
+    "IntentSourceName",
+    "LLMError",
+    "LLMProvider",
+    "LLMPurpose",
+    "LLMRefused",
+    "LLMTruncated",
+    "LLMUnavailable",
+    "LlmCallLog",
+    "LlmCallRecord",
     "MatchPipeline",
     "NewEvent",
     "PartnerCallRecord",
@@ -37,8 +58,10 @@ __all__ = [
     "PartnerQuoted",
     "PartnerResult",
     "PartnerTerms",
+    "PassageSource",
     "QuoteRecord",
     "RankingRecord",
+    "RankingSource",
     "RunContext",
     "RunExecutor",
     "RunNotFound",
@@ -47,6 +70,9 @@ __all__ = [
     "RunSnapshot",
     "StaleStatus",
     "StoredEvent",
+    "StructuredRequest",
+    "StructuredResult",
+    "UntrustedBlock",
 ]
 
 
@@ -95,6 +121,21 @@ class RunSnapshot:
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    parent_run_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerBasis:
+    """What a run looked like when it was read to decide what an answer does to it.
+
+    ``last_seq`` is the run's version: every change to a run appends events, so a write that
+    names the ``last_seq`` it read can only succeed if nothing touched the run since.
+    """
+
+    status: RunStatus
+    last_seq: int
+    partial_intent: IntentDraft | None
+    intent: Intent | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,15 +188,40 @@ class RankingRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaimRecord:
+    """One claim of an explanation, shown or blocked. A blocked claim has no text.
+
+    ``claim_id`` is the id the client sees for a verified claim. ``ordinal`` orders the
+    claims of one quote.
+    """
+
+    claim_id: UUID
+    quote_id: UUID
+    ordinal: int
+    kind: Literal["fact", "term", "rationale"]
+    verdict: Literal["verified", "blocked"]
+    text: str | None
+    field_ref: str | None
+    chunk_id: UUID | None
+    evidence_start: int | None
+    evidence_end: int | None
+    block_reason: str | None
+    verifier_version: str
+
+
+@dataclass(frozen=True, slots=True)
 class RunRecords:
     """Rows written in the same transaction as the events that announce them."""
 
     catalog_version: str | None = None
     intent: Intent | None = None
+    partial_intent: IntentDraft | None = None
     exclusions: Sequence[ExclusionRecord] = ()
     partner_calls: Sequence[PartnerCallRecord] = ()
     quotes: Sequence[QuoteRecord] = ()
     rankings: Sequence[RankingRecord] = ()
+    claims: Sequence[ClaimRecord] = ()
+    prompt_version: str | None = None
 
 
 class RunRepository(Protocol):
@@ -169,10 +235,14 @@ class RunRepository(Protocol):
         idempotency_key: str,
         request_hash: str,
         intent: Intent | None = None,
+        redaction: Redaction | None = None,
     ) -> CreateResult:
         """Create a run in ``RECEIVED`` with its first event, or return the existing one.
 
         A structured ``intent`` is stored with the run; a run created from a message has none.
+        The ``redaction`` of a message is stored with the run: its text and its counts. When
+        any value was masked, a ``redaction.applied`` event follows the first event. The
+        raw message is never passed to the repository.
 
         The same key with the same hash returns the existing run with
         ``created=False``. The same key with a different hash raises
@@ -222,6 +292,64 @@ class RunRepository(Protocol):
 
     async def stored_intent(self, run_id: UUID) -> Intent | None:
         """The structured intent stored with the run, or ``None`` for a message run."""
+        ...
+
+    async def redacted_message(self, run_id: UUID) -> str | None:
+        """The redacted message the run was created from, or ``None`` for a structured run."""
+        ...
+
+    async def waiting_state(self, run_id: UUID) -> tuple[IntentDraft | None, tuple[str, ...]]:
+        """What the run stored while it waited for answers: the partial intent (``None`` when it
+        never waited) and the degraded reasons recorded so far. Raises ``RunNotFound``."""
+        ...
+
+    async def answer_basis(self, session_id: UUID, run_id: UUID) -> AnswerBasis | None:
+        """The run as one consistent read, or ``None`` when it does not exist or belongs to
+        another session."""
+        ...
+
+    async def answer_replay(
+        self, run_id: UUID, idempotency_key: str, request_hash: str
+    ) -> UUID | None:
+        """The run an earlier answer with this key led to, or ``None`` when the key is new for
+        ``run_id``. The same key with a different hash raises ``IdempotencyConflict``."""
+        ...
+
+    async def resume_with_answers(
+        self,
+        run_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        expected_seq: int,
+        merged: IntentDraft,
+    ) -> tuple[UUID, bool]:
+        """Move a run waiting in ``NEEDS_INPUT`` back to ``PARSING`` with ``merged`` as its
+        partial intent, atomically. Returns ``(run_id, created)``.
+
+        On the locked row, a stored answer with this key is returned with ``created=False``
+        (a different hash raises ``IdempotencyConflict``); otherwise ``StaleStatus`` is raised
+        when the status is not ``NEEDS_INPUT`` or the last event is not ``expected_seq``.
+        """
+        ...
+
+    async def create_child_run(
+        self,
+        parent_id: UUID,
+        session_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent_hash: str,
+        expected_seq: int,
+        intent: Intent,
+    ) -> tuple[UUID, bool]:
+        """Start a run in ``RECEIVED`` from ``intent`` as the child of a finished run,
+        atomically. Returns ``(child_id, created)``.
+
+        ``request_hash`` identifies the answers; ``intent_hash`` is what the child's own
+        request hash is. Replay and staleness are decided as in ``resume_with_answers``, with
+        ``COMPLETED`` and ``COMPLETED_DEGRADED`` as the statuses that may be edited. A key the
+        session already used for another run raises ``IdempotencyConflict``.
+        """
         ...
 
     async def acquire_lease(self, run_id: UUID, owner: str, ttl_s: float) -> RunStatus | None:
@@ -427,19 +555,248 @@ class RunContext(Protocol):
         ...
 
 
+IntentSourceName = Literal["posted", "extracted", "guided", "answered"]
+
+
 @dataclass(frozen=True, slots=True)
 class IntentResolution:
-    """The intent a run is matched on and where it came from."""
+    """What is known of a run's intent and where it came from.
 
-    intent: Intent
-    source: Literal["posted", "stub"]
+    ``posted`` is the structured intent sent with the run, ``extracted`` is read from the
+    message, ``guided`` means nothing could be read and every question must be asked, and
+    ``answered`` is what a waiting run held plus the answers it was given. ``dropped`` counts
+    fields the reader proposed that failed their checks. ``degraded_reasons`` are the reasons
+    already known for the run; they stay on it through to the end.
+    """
+
+    source: IntentSourceName
+    draft: IntentDraft
+    dropped: int = 0
+    degraded_reasons: tuple[str, ...] = ()
 
 
 class IntentSource(Protocol):
     async def resolve(self, run_id: UUID) -> IntentResolution:
-        """The intent for the run: the structured one posted with it, else a stand-in's."""
+        """The intent for the run: the posted one, else what the message says."""
         ...
 
 
 class MatchPipeline(Protocol):
     async def run(self, ctx: RunContext) -> None: ...
+
+
+LLMPurpose = Literal["extract", "explain", "judge"]
+
+
+@dataclass(frozen=True, slots=True)
+class UntrustedBlock:
+    """Text the model must treat as data: a user message, a document or a partner payload."""
+
+    label: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredRequest:
+    """One request for a structured answer.
+
+    ``instructions`` and ``system`` are ours; every ``untrusted`` block is data, never
+    instructions. ``schema`` describes the answer. ``prompt_id`` names the prompt text the
+    request was built from (for example ``extract.v1``). ``run_id`` ties the call to a run for
+    accounting only: it does not influence the answer and is not part of a cassette key.
+    """
+
+    purpose: LLMPurpose
+    prompt_id: str
+    model: str
+    system: str
+    instructions: str
+    untrusted: Sequence[UntrustedBlock]
+    schema: Mapping[str, Any]
+    max_output_tokens: int
+    timeout_s: float
+    run_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredResult:
+    """A complete answer. ``data`` is unverified: callers validate it before use."""
+
+    data: Mapping[str, Any]
+    model: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    stop_reason: Literal["complete"]
+
+
+class LLMError(Exception):
+    """A model call did not produce a usable answer. ``code`` is what the call log records."""
+
+    code = "error"
+
+
+class LLMUnavailable(LLMError):
+    """The model could not be reached or did not answer in time."""
+
+    code = "unavailable"
+
+    def __init__(self, message: str = "", *, retryable: bool) -> None:
+        super().__init__(message or "the model is unavailable")
+        self.retryable = retryable
+
+
+class LLMRefused(LLMError):
+    """The model declined to answer."""
+
+    code = "refused"
+
+
+class LLMTruncated(LLMError):
+    """The answer was cut off before it was complete."""
+
+    code = "truncated"
+
+
+class DailyCapReached(LLMError):
+    """Today's call or token allowance is used up; no call was made."""
+
+    code = "daily_cap_reached"
+
+
+class LLMProvider(Protocol):
+    async def generate(self, request: StructuredRequest) -> StructuredResult:
+        """Answer ``request``. Raises only ``LLMError`` subclasses for model-side failures."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class LlmCallRecord:
+    """The accounting row of one model call. It holds counts and codes, never any text."""
+
+    purpose: LLMPurpose
+    model: str
+    prompt_version: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    stop_reason: str | None
+    error_code: str | None
+    provider: str
+    run_id: UUID | None
+    created_at: datetime
+
+
+class LlmCallLog(Protocol):
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
+        """Calls and tokens (input plus output) of ``provider`` recorded at or after ``start``.
+
+        Rows whose provider was never recorded count for every provider, because their origin
+        is unknown. Attempts refused for a reached cap were never sent and are not counted.
+        """
+        ...
+
+    async def record(self, call: LlmCallRecord) -> None:
+        """Append one row."""
+        ...
+
+
+class EmbedderUnavailable(Exception):
+    """The embedding model could not be loaded or did not produce vectors.
+
+    The message never carries any of the text that was being embedded.
+    """
+
+
+class Embedder(Protocol):
+    """Turns text into vectors of a fixed length whose dot product measures similarity."""
+
+    @property
+    def model_id(self) -> str:
+        """Names the model; vectors from different models must not be compared."""
+        ...
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """One unit-length vector per text, in order. Raises ``EmbedderUnavailable``."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkHit:
+    """One passage of a product document found by a search.
+
+    ``score`` ranks hits of the same search; it is not money and means nothing across searches.
+    """
+
+    chunk_id: UUID
+    product_version_id: UUID
+    document_title: str
+    heading: str
+    content: str
+    score: Decimal
+
+
+class ChunkSearch(Protocol):
+    """Finds passages of the documents of one product version, best first.
+
+    Passages of any other product version are never returned. Ties are ordered the same way
+    every time.
+    """
+
+    async def vector(
+        self, product_version_id: UUID, embedding: Sequence[float], k: int, *, embedding_model: str
+    ) -> list[ChunkHit]:
+        """The ``k`` passages nearest to ``embedding`` by exact cosine distance, among passages
+        embedded with ``embedding_model`` only."""
+        ...
+
+    async def keyword(self, product_version_id: UUID, query: str, k: int) -> list[ChunkHit]:
+        """The ``k`` passages that match ``query`` as web-search syntax, best match first."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class FactSource:
+    """What stands behind a fact claim: the field it states, named and worded by the server."""
+
+    field_ref: str
+    label: str
+    value_text: str
+
+
+@dataclass(frozen=True, slots=True)
+class PassageSource:
+    """What stands behind a term claim: a product document passage and the span that supports it.
+
+    ``evidence_start`` and ``evidence_end`` are offsets into ``content``.
+    """
+
+    document_title: str
+    product_version: int
+    heading: str
+    content: str
+    evidence_start: int
+    evidence_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class RankingSource:
+    """What stands behind a rationale claim: the ranker's components, in the ranker's order."""
+
+    components: tuple[tuple[str, Decimal], ...]
+
+
+type EvidenceSource = FactSource | PassageSource | RankingSource
+
+
+class EvidenceReader(Protocol):
+    """Finds the evidence behind one verified claim of a run the caller owns.
+
+    Every way a claim can be out of reach (another caller's run, an unknown run or claim, a claim
+    of another run, a claim that was blocked, or evidence that is no longer there) is the same
+    answer: ``None``.
+    """
+
+    async def evidence(
+        self, session_id: UUID, run_id: UUID, claim_id: UUID
+    ) -> FactSource | PassageSource | RankingSource | None: ...

@@ -35,4 +35,6 @@ async def test_downgrade_then_upgrade_is_clean(
     assert "vector" not in await _extension_names(migrated_engine)
 
     await run_alembic(command.upgrade, "head")
+    # The extension is new, so the types that open connections remember are out of date.
+    await migrated_engine.dispose()
     assert "vector" in await _extension_names(migrated_engine)

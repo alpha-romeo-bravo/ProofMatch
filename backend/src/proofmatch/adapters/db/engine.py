@@ -16,6 +16,8 @@ def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
+        # Parameters can carry request text, and error messages end up in logs.
+        hide_parameters=True,
         connect_args={
             "timeout": _CONNECT_TIMEOUT_S,
             "server_settings": {"statement_timeout": str(_STATEMENT_TIMEOUT_MS)},

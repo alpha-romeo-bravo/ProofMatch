@@ -12,7 +12,7 @@
     "lint:web": "pnpm --dir web lint && pnpm --dir web format:check",
     "typecheck": "uv --directory backend run mypy && pnpm --dir web typecheck",
     "test": "uv --directory backend run pytest && pnpm --dir web test",
-    "test:integration": "uv --directory backend run pytest -m integration",
+    "test:integration": "uv --directory backend run pytest -m \"integration and not live\"",
     "e2e": "pnpm --dir web exec playwright test",
     "e2e:drills": "node scripts/drills.mjs",
     "migrate": "uv --directory backend run alembic upgrade head",

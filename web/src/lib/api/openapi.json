@@ -1,6 +1,165 @@
 {
   "components": {
     "schemas": {
+      "AnswersBody": {
+        "additionalProperties": false,
+        "description": "What a person answered. Keys are the names the questions use; money is whole cents.\n\nEvery field may be left out or ``null``, meaning not given, but at least one must be given.\nThe bounds are those of a request that gives the whole intent at once.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "annual_income": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annual Income"
+          },
+          "credit_band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_debt_apr": {
+            "anyOf": [
+              {
+                "examples": [
+                  "15.605"
+                ],
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Debt Apr"
+          },
+          "employment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Employment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_monthly_payment": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Monthly Payment"
+          },
+          "monthly_debt": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Debt"
+          },
+          "preferred_term": {
+            "anyOf": [
+              {
+                "maximum": 600.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Term"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Purpose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 2,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "title": "AnswersBody",
+        "type": "object"
+      },
+      "AnswersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "$ref": "#/components/schemas/AnswersBody"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "AnswersRequest",
+        "type": "object"
+      },
+      "BlockReason": {
+        "description": "Why a draft was not released.",
+        "enum": [
+          "bad_reference",
+          "not_grounded",
+          "number_not_in_quote",
+          "banned_phrase",
+          "rationale_policy",
+          "judge_unsupported",
+          "judge_contradicted",
+          "judge_unavailable"
+        ],
+        "title": "BlockReason",
+        "type": "string"
+      },
       "CancelRunResponse": {
         "properties": {
           "run_id": {
@@ -13,6 +172,71 @@
           "run_id"
         ],
         "title": "CancelRunResponse",
+        "type": "object"
+      },
+      "ClaimBlockedData": {
+        "additionalProperties": false,
+        "description": "A drafted claim that was not shown. It says which and why, never what it said.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "term",
+              "rationale"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quote_id": {
+            "title": "Quote Id",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/BlockReason"
+          }
+        },
+        "required": [
+          "quote_id",
+          "kind",
+          "reason"
+        ],
+        "title": "ClaimBlockedData",
+        "type": "object"
+      },
+      "ClaimBlockedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ClaimBlockedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "claim.blocked",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "ClaimBlockedEvent",
         "type": "object"
       },
       "CreateRunRequest": {
@@ -80,6 +304,126 @@
         "title": "Employment",
         "type": "string"
       },
+      "ExplanationVerifiedData": {
+        "additionalProperties": false,
+        "description": "Everything shown about one offer: its facts, its verified term claims and a rationale.",
+        "properties": {
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedClaimOut"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "quote_id": {
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "claims"
+        ],
+        "title": "ExplanationVerifiedData",
+        "type": "object"
+      },
+      "ExplanationVerifiedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ExplanationVerifiedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "explanation.verified",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "ExplanationVerifiedEvent",
+        "type": "object"
+      },
+      "FieldEvidence": {
+        "additionalProperties": false,
+        "description": "A fact: the field behind it, named and worded by the server.",
+        "properties": {
+          "field_ref": {
+            "title": "Field Ref",
+            "type": "string"
+          },
+          "kind": {
+            "const": "field",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value_text": {
+            "title": "Value Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "field_ref",
+          "label",
+          "value_text"
+        ],
+        "title": "FieldEvidence",
+        "type": "object"
+      },
+      "FieldProblem": {
+        "description": "Where a request value was refused and why, never the value itself.",
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "type"
+        ],
+        "title": "FieldProblem",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -105,6 +449,118 @@
           "status"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "InputChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "InputChoice",
+        "type": "object"
+      },
+      "InputQuestion": {
+        "additionalProperties": false,
+        "description": "One fixed question. ``choices`` is empty unless ``kind`` is ``choice``.",
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/InputChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "choice",
+              "money",
+              "state"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "prompt",
+          "kind",
+          "choices"
+        ],
+        "title": "InputQuestion",
+        "type": "object"
+      },
+      "InputRequestedData": {
+        "additionalProperties": false,
+        "description": "What the run still needs from the person before it can match.",
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/InputQuestion"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "InputRequestedData",
+        "type": "object"
+      },
+      "InputRequestedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/InputRequestedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "input.requested",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "InputRequestedEvent",
         "type": "object"
       },
       "IntentChip": {
@@ -646,12 +1102,72 @@
         "title": "PartnersContactedEvent",
         "type": "object"
       },
+      "PassageEvidence": {
+        "additionalProperties": false,
+        "description": "A term: a passage of the product's own document and the span of it that supports the claim.\n\n``evidence_start`` and ``evidence_end`` are offsets into ``content``.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
+          },
+          "evidence_end": {
+            "title": "Evidence End",
+            "type": "integer"
+          },
+          "evidence_start": {
+            "title": "Evidence Start",
+            "type": "integer"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "kind": {
+            "const": "passage",
+            "title": "Kind",
+            "type": "string"
+          },
+          "product_version": {
+            "title": "Product Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "document_title",
+          "product_version",
+          "heading",
+          "content",
+          "evidence_start",
+          "evidence_end"
+        ],
+        "title": "PassageEvidence",
+        "type": "object"
+      },
       "ProblemDetails": {
         "description": "Shape of every error body, for the OpenAPI document.",
         "properties": {
           "code": {
             "title": "Code",
             "type": "string"
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FieldProblem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errors"
           },
           "request_id": {
             "title": "Request Id",
@@ -702,6 +1218,59 @@
         "title": "Purpose",
         "type": "string"
       },
+      "RankingComponent": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "cost",
+              "affordability",
+              "term_fit",
+              "certainty"
+            ],
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "examples": [
+              "15.605"
+            ],
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "RankingComponent",
+        "type": "object"
+      },
+      "RankingEvidence": {
+        "additionalProperties": false,
+        "description": "A rationale: the ranker's components for the offer.",
+        "properties": {
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/RankingComponent"
+            },
+            "title": "Components",
+            "type": "array"
+          },
+          "kind": {
+            "const": "ranking",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "components"
+        ],
+        "title": "RankingEvidence",
+        "type": "object"
+      },
       "ReadinessResponse": {
         "properties": {
           "checks": {
@@ -751,6 +1320,95 @@
         ],
         "title": "ReasonCount",
         "type": "object"
+      },
+      "RedactionAppliedData": {
+        "additionalProperties": false,
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/RedactionCount"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "title": "RedactionAppliedData",
+        "type": "object"
+      },
+      "RedactionAppliedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/RedactionAppliedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "redaction.applied",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "RedactionAppliedEvent",
+        "type": "object"
+      },
+      "RedactionCount": {
+        "additionalProperties": false,
+        "description": "How many values of one type were masked. The values themselves are never reported.",
+        "properties": {
+          "count": {
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/RedactionType"
+          }
+        },
+        "required": [
+          "type",
+          "count"
+        ],
+        "title": "RedactionCount",
+        "type": "object"
+      },
+      "RedactionType": {
+        "enum": [
+          "ssn",
+          "card",
+          "bank_account",
+          "routing",
+          "email",
+          "phone",
+          "dob",
+          "address",
+          "name"
+        ],
+        "title": "RedactionType",
+        "type": "string"
       },
       "RunCompletedData": {
         "additionalProperties": false,
@@ -828,11 +1486,15 @@
       "RunEvent": {
         "discriminator": {
           "mapping": {
+            "claim.blocked": "#/components/schemas/ClaimBlockedEvent",
+            "explanation.verified": "#/components/schemas/ExplanationVerifiedEvent",
+            "input.requested": "#/components/schemas/InputRequestedEvent",
             "intent.parsed": "#/components/schemas/IntentParsedEvent",
             "offers.ranked": "#/components/schemas/OffersRankedEvent",
             "partner.failed": "#/components/schemas/PartnerFailedEvent",
             "partner.responded": "#/components/schemas/PartnerRespondedEvent",
             "partners.contacted": "#/components/schemas/PartnersContactedEvent",
+            "redaction.applied": "#/components/schemas/RedactionAppliedEvent",
             "run.completed": "#/components/schemas/RunCompletedEvent",
             "run.failed": "#/components/schemas/RunFailedEvent",
             "run.status": "#/components/schemas/RunStatusEvent"
@@ -844,7 +1506,13 @@
             "$ref": "#/components/schemas/RunStatusEvent"
           },
           {
+            "$ref": "#/components/schemas/RedactionAppliedEvent"
+          },
+          {
             "$ref": "#/components/schemas/IntentParsedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/InputRequestedEvent"
           },
           {
             "$ref": "#/components/schemas/PartnersContactedEvent"
@@ -857,6 +1525,12 @@
           },
           {
             "$ref": "#/components/schemas/OffersRankedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ExplanationVerifiedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ClaimBlockedEvent"
           },
           {
             "$ref": "#/components/schemas/RunCompletedEvent"
@@ -935,11 +1609,15 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "claim.blocked": "#/components/schemas/ClaimBlockedEvent",
+                  "explanation.verified": "#/components/schemas/ExplanationVerifiedEvent",
+                  "input.requested": "#/components/schemas/InputRequestedEvent",
                   "intent.parsed": "#/components/schemas/IntentParsedEvent",
                   "offers.ranked": "#/components/schemas/OffersRankedEvent",
                   "partner.failed": "#/components/schemas/PartnerFailedEvent",
                   "partner.responded": "#/components/schemas/PartnerRespondedEvent",
                   "partners.contacted": "#/components/schemas/PartnersContactedEvent",
+                  "redaction.applied": "#/components/schemas/RedactionAppliedEvent",
                   "run.completed": "#/components/schemas/RunCompletedEvent",
                   "run.failed": "#/components/schemas/RunFailedEvent",
                   "run.status": "#/components/schemas/RunStatusEvent"
@@ -951,7 +1629,13 @@
                   "$ref": "#/components/schemas/RunStatusEvent"
                 },
                 {
+                  "$ref": "#/components/schemas/RedactionAppliedEvent"
+                },
+                {
                   "$ref": "#/components/schemas/IntentParsedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRequestedEvent"
                 },
                 {
                   "$ref": "#/components/schemas/PartnersContactedEvent"
@@ -966,6 +1650,12 @@
                   "$ref": "#/components/schemas/OffersRankedEvent"
                 },
                 {
+                  "$ref": "#/components/schemas/ExplanationVerifiedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/ClaimBlockedEvent"
+                },
+                {
                   "$ref": "#/components/schemas/RunCompletedEvent"
                 },
                 {
@@ -975,6 +1665,18 @@
             },
             "title": "Events",
             "type": "array"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
           },
           "run_id": {
             "format": "uuid",
@@ -1099,6 +1801,58 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerifiedClaimOut": {
+        "additionalProperties": false,
+        "description": "A claim a person may be shown. The evidence offsets are served by the evidence call.",
+        "properties": {
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Id"
+          },
+          "claim_id": {
+            "title": "Claim Id",
+            "type": "string"
+          },
+          "field_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Ref"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "term",
+              "rationale"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claim_id",
+          "kind",
+          "text"
+        ],
+        "title": "VerifiedClaimOut",
         "type": "object"
       }
     }
@@ -1303,6 +2057,126 @@
         ]
       }
     },
+    "/v1/runs/{run_id}/answers": {
+      "post": {
+        "description": "Answer a run waiting for input (same run id back), or change the request of a run\nthat finished (a new child run id back). No model is called.",
+        "operationId": "answer_run_v1_runs__run_id__answers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            },
+            "description": "Replay of an earlier request"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Missing or malformed Idempotency-Key"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run already finished or busy"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid message or reused Idempotency-Key"
+          }
+        },
+        "summary": "Answer Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
     "/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancel_run_v1_runs__run_id__cancel_post",
@@ -1347,7 +2221,7 @@
                 }
               }
             },
-            "description": "Run already finished"
+            "description": "Run already finished or busy"
           },
           "422": {
             "content": {
@@ -1361,6 +2235,108 @@
           }
         },
         "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/claims/{claim_id}/evidence": {
+      "get": {
+        "description": "The evidence behind one shown claim of the caller's own run.",
+        "operationId": "get_evidence_v1_runs__run_id__claims__claim_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "claim_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Claim Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "field": "#/components/schemas/FieldEvidence",
+                      "passage": "#/components/schemas/PassageEvidence",
+                      "ranking": "#/components/schemas/RankingEvidence"
+                    },
+                    "propertyName": "kind"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/FieldEvidence"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PassageEvidence"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RankingEvidence"
+                    }
+                  ],
+                  "title": "Response Get Evidence V1 Runs  Run Id  Claims  Claim Id  Evidence Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "The evidence has not changed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Evidence not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Evidence",
         "tags": [
           "runs"
         ]

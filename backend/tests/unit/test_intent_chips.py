@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from proofmatch.application.chips import format_dollars, intent_chips
 from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose
+from proofmatch.domain.intent_draft import IntentDraft
 
 
 def _intent(**overrides: object) -> Intent:
@@ -66,3 +67,20 @@ def test_format_dollars_groups_thousands_and_shows_cents_only_when_needed() -> N
     assert format_dollars(800_000) == "$8,000"
     assert format_dollars(123_456_789) == "$1,234,567.89"
     assert format_dollars(5) == "$0.05"
+
+
+def test_a_draft_gets_chips_only_for_the_fields_it_has() -> None:
+    draft = IntentDraft(
+        amount_cents=800_000,
+        credit_band=CreditBand.FAIR,
+        state="TX",
+        preferred_term_months=36,
+    )
+
+    assert intent_chips(draft) == [
+        {"field": "amount", "label": "Amount", "value": "$8,000"},
+        {"field": "credit_band", "label": "Credit", "value": "Fair credit"},
+        {"field": "state", "label": "State", "value": "TX"},
+        {"field": "preferred_term", "label": "Term", "value": "36 months"},
+    ]
+    assert intent_chips(IntentDraft()) == []

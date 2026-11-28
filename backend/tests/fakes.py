@@ -6,19 +6,26 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from proofmatch.application.ports import (
+    AnswerBasis,
     CreateResult,
     IdempotencyConflict,
+    LlmCallRecord,
     NewEvent,
     RunNotFound,
     RunRecords,
     RunSnapshot,
     StaleStatus,
     StoredEvent,
+    StructuredRequest,
+    UntrustedBlock,
 )
 from proofmatch.application.runs import normalise_event
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import IntentDraft
+from proofmatch.domain.redaction import Redaction
 from proofmatch.domain.run_state import RunStatus, is_terminal, transition
 
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
@@ -111,6 +118,10 @@ class _Row:
     lease_expires_at: datetime | None = None
     updated_at: datetime = EPOCH
     intent: Intent | None = None
+    redaction: Redaction | None = None
+    partial_intent: IntentDraft | None = None
+    parent_run_id: uuid.UUID | None = None
+    answers: dict[str, tuple[str, uuid.UUID]] = field(default_factory=dict)
     events: list[StoredEvent] = field(default_factory=list)
     records: list[RunRecords] = field(default_factory=list)
 
@@ -132,6 +143,7 @@ class InMemoryRunRepository:
         idempotency_key: str,
         request_hash: str,
         intent: Intent | None = None,
+        redaction: Redaction | None = None,
     ) -> CreateResult:
         for row in self._rows.values():
             if row.session_id == session_id and row.key == idempotency_key:
@@ -144,6 +156,7 @@ class InMemoryRunRepository:
             idempotency_key,
             request_hash,
             intent=intent,
+            redaction=redaction,
             updated_at=self._clock.now(),
         )
         row.events.append(
@@ -154,6 +167,12 @@ class InMemoryRunRepository:
                 NewEvent(type="run.status", data={"status": "RECEIVED"}),
             )
         )
+        if redaction is not None and redaction.counts:
+            types = [
+                {"type": kind.value, "count": redaction.counts[kind]}
+                for kind in sorted(redaction.counts)
+            ]
+            self._append(row, [NewEvent(type="redaction.applied", data={"types": types})])
         self._rows[row.run_id] = row
         return CreateResult(created=True, run=self._snapshot(row))
 
@@ -181,10 +200,11 @@ class InMemoryRunRepository:
         stored = self._append(row, events)
         if records is not None:
             row.records.append(records)
+            if records.partial_intent is not None:
+                row.partial_intent = records.partial_intent
         row.status = target
         row.updated_at = self._clock.now()
-        if degraded_reasons:
-            row.degraded_reasons = tuple(degraded_reasons)
+        row.degraded_reasons = tuple(dict.fromkeys([*row.degraded_reasons, *degraded_reasons]))
         if error_code is not None:
             row.error_code = error_code
         return stored
@@ -208,6 +228,91 @@ class InMemoryRunRepository:
 
     async def stored_intent(self, run_id: uuid.UUID) -> Intent | None:
         return self._row(run_id).intent
+
+    async def redacted_message(self, run_id: uuid.UUID) -> str | None:
+        redaction = self._row(run_id).redaction
+        return None if redaction is None else redaction.text
+
+    async def waiting_state(self, run_id: uuid.UUID) -> tuple[IntentDraft | None, tuple[str, ...]]:
+        row = self._row(run_id)
+        return row.partial_intent, row.degraded_reasons
+
+    async def answer_basis(self, session_id: uuid.UUID, run_id: uuid.UUID) -> AnswerBasis | None:
+        row = self._rows.get(run_id)
+        if row is None or row.session_id != session_id:
+            return None
+        return AnswerBasis(row.status, len(row.events), row.partial_intent, row.intent)
+
+    async def answer_replay(
+        self, run_id: uuid.UUID, idempotency_key: str, request_hash: str
+    ) -> uuid.UUID | None:
+        earlier = self._row(run_id).answers.get(idempotency_key)
+        if earlier is None:
+            return None
+        if earlier[0] != request_hash:
+            raise IdempotencyConflict
+        return earlier[1]
+
+    async def resume_with_answers(
+        self,
+        run_id: uuid.UUID,
+        idempotency_key: str,
+        request_hash: str,
+        expected_seq: int,
+        merged: IntentDraft,
+    ) -> tuple[uuid.UUID, bool]:
+        row = self._row(run_id)
+        earlier = await self.answer_replay(run_id, idempotency_key, request_hash)
+        if earlier is not None:
+            return earlier, False
+        if row.status is not RunStatus.NEEDS_INPUT or len(row.events) != expected_seq:
+            raise StaleStatus(RunStatus.NEEDS_INPUT, row.status)
+        transition(row.status, RunStatus.PARSING)
+        self._append(row, [NewEvent(type="run.status", data={"status": "PARSING"})])
+        row.status = RunStatus.PARSING
+        row.partial_intent = merged
+        row.updated_at = self._clock.now()
+        row.answers[idempotency_key] = (request_hash, run_id)
+        return run_id, True
+
+    async def create_child_run(
+        self,
+        parent_id: uuid.UUID,
+        session_id: uuid.UUID,
+        idempotency_key: str,
+        request_hash: str,
+        intent_hash: str,
+        expected_seq: int,
+        intent: Intent,
+    ) -> tuple[uuid.UUID, bool]:
+        parent = self._row(parent_id)
+        if parent.session_id != session_id:
+            raise RunNotFound
+        earlier = await self.answer_replay(parent_id, idempotency_key, request_hash)
+        if earlier is not None:
+            return earlier, False
+        if (
+            parent.status not in (RunStatus.COMPLETED, RunStatus.COMPLETED_DEGRADED)
+            or len(parent.events) != expected_seq
+        ):
+            raise StaleStatus(RunStatus.COMPLETED, parent.status)
+        if any(
+            r.session_id == session_id and r.key == idempotency_key for r in self._rows.values()
+        ):
+            raise IdempotencyConflict
+        child = _Row(
+            uuid.uuid4(),
+            session_id,
+            idempotency_key,
+            intent_hash,
+            intent=intent,
+            parent_run_id=parent_id,
+            updated_at=self._clock.now(),
+        )
+        self._append(child, [NewEvent(type="run.status", data={"status": "RECEIVED"})])
+        self._rows[child.run_id] = child
+        parent.answers[idempotency_key] = (request_hash, child.run_id)
+        return child.run_id, True
 
     async def events_after(self, run_id: uuid.UUID, after_seq: int) -> list[StoredEvent]:
         return [event for event in self._row(run_id).events if event.seq > after_seq]
@@ -263,6 +368,12 @@ class InMemoryRunRepository:
         return True
 
     # Inspection helpers for tests.
+    def redaction_of(self, run_id: uuid.UUID) -> Redaction | None:
+        return self._row(run_id).redaction
+
+    def partial_intent_of(self, run_id: uuid.UUID) -> IntentDraft | None:
+        return self._row(run_id).partial_intent
+
     def status_of(self, run_id: uuid.UUID) -> RunStatus:
         return self._row(run_id).status
 
@@ -277,6 +388,13 @@ class InMemoryRunRepository:
 
     def types_of(self, run_id: uuid.UUID) -> list[str]:
         return [event.type for event in self._row(run_id).events]
+
+    def request_hash_of(self, session_id: uuid.UUID, key: str) -> str:
+        return next(
+            row.request_hash
+            for row in self._rows.values()
+            if row.session_id == session_id and row.key == key
+        )
 
     def events_of(self, run_id: uuid.UUID) -> list[StoredEvent]:
         return list(self._row(run_id).events)
@@ -318,4 +436,49 @@ class InMemoryRunRepository:
             created_at=now,
             updated_at=now,
             completed_at=now if is_terminal(row.status) else None,
+            parent_run_id=row.parent_run_id,
         )
+
+
+class InMemoryLlmCallLog:
+    """Keeps the model-call rows in a list, counting them like the SQL log does."""
+
+    def __init__(self) -> None:
+        self.rows: list[LlmCallRecord] = []
+        self.fail_record: Exception | None = None
+        self.fail_totals: Exception | None = None
+
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
+        if self.fail_totals is not None:
+            raise self.fail_totals
+        sent = [
+            row
+            for row in self.rows
+            if row.created_at >= start
+            and row.provider == provider
+            and row.error_code != "daily_cap_reached"
+        ]
+        return len(sent), sum(row.input_tokens + row.output_tokens for row in sent)
+
+    async def record(self, call: LlmCallRecord) -> None:
+        if self.fail_record is not None:
+            raise self.fail_record
+        self.rows.append(call)
+
+
+def make_llm_request(**overrides: Any) -> StructuredRequest:
+    """A model request with synthetic text; override any field."""
+    values: dict[str, Any] = {
+        "purpose": "extract",
+        "prompt_id": "extract.v1",
+        "model": "test-model",
+        "system": "Answer with JSON only.",
+        "instructions": "Read the message between the markers.",
+        "untrusted": (UntrustedBlock(label="message", text="I need $12,000 for a car."),),
+        "schema": {"type": "object", "properties": {"amount": {"type": "string"}}},
+        "max_output_tokens": 256,
+        "timeout_s": 5.0,
+        "run_id": None,
+    }
+    values.update(overrides)
+    return StructuredRequest(**values)

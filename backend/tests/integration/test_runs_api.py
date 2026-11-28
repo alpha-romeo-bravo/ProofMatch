@@ -189,11 +189,11 @@ async def test_sessions_are_recorded(
     assert count == 1
 
 
-async def test_raw_message_never_persisted_or_logged(
+async def test_raw_identifiers_never_persisted_or_logged(
     client: httpx.AsyncClient, migrated_engine: AsyncEngine, log_capture: LogCapture
 ) -> None:
-    marker = "zq-unique-marker-7781"
-    message = f"My SSN is 123-45-6789 and my note is {marker}"
+    identifiers = ("512-555-0100", "ana@example.com", "4111 1111 1111 1111")
+    message = f"I need a loan. Call {identifiers[0]}, mail {identifiers[1]}, card {identifiers[2]}"
     created = await _post(client, message)
     assert created.status_code == 202
     await _post(client, message)  # replay
@@ -210,10 +210,10 @@ async def test_raw_message_never_persisted_or_logged(
             (await connection.execute(text("SELECT redacted_message FROM runs"))).scalars().all()
         )
     assert rows
-    for needle in ("123-45-6789", marker, "SSN"):
+    for needle in (*identifiers, "555-0100", "4111"):
         assert not any(needle in row for row in rows)
         assert needle not in log_capture.text
-    assert redacted == [None]
+    assert redacted == ["I need a loan. Call [PHONE], mail [EMAIL], card [CARD]"]
 
 
 async def test_streamed_oversize_body_is_413_through_the_api(client: httpx.AsyncClient) -> None:

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { OfferSummary, RunEvent, RunSnapshot } from "@/lib/api/types";
+import type {
+  InputQuestion,
+  OfferSummary,
+  RedactionType,
+  RunEvent,
+  RunSnapshot,
+  VerifiedClaimOut,
+} from "@/lib/api/types";
 import {
   applyEvents,
   initialRunState,
@@ -30,7 +37,10 @@ function offer(rank: number): OfferSummary {
 }
 
 const events = {
-  status: (seq: number, s: "PARSING" | "QUOTING" | "RANKING" | "CANCELLED"): RunEvent => ({
+  status: (
+    seq: number,
+    s: "PARSING" | "NEEDS_INPUT" | "QUOTING" | "RANKING" | "CANCELLED",
+  ): RunEvent => ({
     seq,
     type: "run.status",
     run_id: RUN_ID,
@@ -95,6 +105,34 @@ const events = {
     at: AT,
     data: { status: "COMPLETED_DEGRADED", degraded_reasons: ["partner_unavailable"] },
   }),
+  redaction: (seq: number, types: RedactionType[]): RunEvent => ({
+    seq,
+    type: "redaction.applied",
+    run_id: RUN_ID,
+    at: AT,
+    data: { types: types.map((type) => ({ type, count: 1 })) },
+  }),
+  needsInput: (seq: number, questions: InputQuestion[]): RunEvent => ({
+    seq,
+    type: "input.requested",
+    run_id: RUN_ID,
+    at: AT,
+    data: { questions },
+  }),
+  verified: (seq: number, quoteId: string, claims: VerifiedClaimOut[]): RunEvent => ({
+    seq,
+    type: "explanation.verified",
+    run_id: RUN_ID,
+    at: AT,
+    data: { quote_id: quoteId, claims },
+  }),
+  blocked: (seq: number, quoteId: string): RunEvent => ({
+    seq,
+    type: "claim.blocked",
+    run_id: RUN_ID,
+    at: AT,
+    data: { quote_id: quoteId, kind: "term", reason: "not_grounded" },
+  }),
   runFailed: (seq: number): RunEvent => ({
     seq,
     type: "run.failed",
@@ -103,6 +141,17 @@ const events = {
     data: { code: "internal_error", retryable: true },
   }),
 };
+
+const STATE_QUESTION: InputQuestion = {
+  field: "state",
+  prompt: "Which state do you live in?",
+  kind: "state",
+  choices: [],
+};
+
+function claim(id: string, kind: VerifiedClaimOut["kind"]): VerifiedClaimOut {
+  return { claim_id: id, kind, text: `Claim ${id}` };
+}
 
 function replay(list: RunEvent[]) {
   return list.reduce(runReducer, initialRunState(RUN_ID));
@@ -120,6 +169,10 @@ describe("initialRunState", () => {
       offers: [],
       degradedReasons: [],
       noMatch: null,
+      redaction: [],
+      questions: null,
+      claims: {},
+      removed: {},
     });
   });
 });
@@ -198,6 +251,74 @@ describe("runReducer", () => {
     const state = replay([events.runFailed(1)]);
     expect(state.status).toBe("FAILED");
     expect(state.failure).toEqual({ code: "internal_error", retryable: true });
+  });
+
+  it("redaction.applied keeps each type once, in the order first seen", () => {
+    const state = replay([
+      events.redaction(1, ["phone", "email"]),
+      events.redaction(2, ["email", "ssn"]),
+    ]);
+    expect(state.redaction).toEqual(["phone", "email", "ssn"]);
+  });
+
+  it("input.requested keeps the questions in the order sent", () => {
+    const amount: InputQuestion = { ...STATE_QUESTION, field: "amount", kind: "money" };
+    const state = replay([
+      events.status(1, "PARSING"),
+      events.needsInput(2, [STATE_QUESTION, amount]),
+    ]);
+    expect(state.questions?.map((question) => question.field)).toEqual(["state", "amount"]);
+  });
+
+  it("clears the questions once the status leaves NEEDS_INPUT", () => {
+    const waiting = replay([
+      events.status(1, "NEEDS_INPUT"),
+      events.needsInput(2, [STATE_QUESTION]),
+    ]);
+    expect(waiting.status).toBe("NEEDS_INPUT");
+    expect(waiting.questions).toHaveLength(1);
+
+    const resumed = runReducer(waiting, events.status(3, "PARSING"));
+    expect(resumed.questions).toBeNull();
+  });
+
+  it("keeps the questions while the status stays NEEDS_INPUT", () => {
+    const waiting = replay([
+      events.status(1, "NEEDS_INPUT"),
+      events.needsInput(2, [STATE_QUESTION]),
+    ]);
+    const again = runReducer(waiting, events.responded(3, "a"));
+    expect(again.questions).toEqual(waiting.questions);
+  });
+
+  it("clears the questions when the run ends", () => {
+    const waiting = replay([events.needsInput(1, [STATE_QUESTION])]);
+    expect(runReducer(waiting, events.runFailed(2)).questions).toBeNull();
+    expect(runReducer(waiting, events.completed(2)).questions).toBeNull();
+  });
+
+  it("explanation.verified stores the claims of one offer", () => {
+    const state = replay([events.verified(1, "quote-1", [claim("a", "fact"), claim("b", "term")])]);
+    expect(state.claims["quote-1"].map((entry) => entry.claim_id)).toEqual(["a", "b"]);
+  });
+
+  it("explanation.verified for the same offer replaces its claims and leaves others alone", () => {
+    const state = replay([
+      events.verified(1, "quote-1", [claim("a", "fact")]),
+      events.verified(2, "quote-2", [claim("x", "fact")]),
+      events.verified(3, "quote-1", [claim("c", "rationale")]),
+    ]);
+    expect(state.claims["quote-1"].map((entry) => entry.claim_id)).toEqual(["c"]);
+    expect(state.claims["quote-2"].map((entry) => entry.claim_id)).toEqual(["x"]);
+  });
+
+  it("claim.blocked counts removed statements per offer without keeping any text", () => {
+    const state = replay([
+      events.blocked(1, "quote-1"),
+      events.blocked(2, "quote-1"),
+      events.blocked(3, "quote-2"),
+    ]);
+    expect(state.removed).toEqual({ "quote-1": 2, "quote-2": 1 });
   });
 
   it("ignores events with seq <= lastSeq", () => {

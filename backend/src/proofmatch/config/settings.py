@@ -30,6 +30,11 @@ def _default_env_file() -> Path:
     return Path(__file__).resolve().parents[4] / ".env"
 
 
+def _default_cassette_dir() -> Path:
+    """Recorded model answers live with the backend tests, found from this file's location."""
+    return Path(__file__).resolve().parents[4] / "backend" / "tests" / "cassettes"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=_default_env_file(),
@@ -65,11 +70,54 @@ class Settings(BaseSettings):
     partner_concurrency: int = Field(default=8, ge=1)
     #: Seconds between sweeps that fail runs a dead process left in progress.
     sweep_interval_s: float = Field(default=15.0, gt=0)
+    #: Which model provider answers: canned rules, recorded answers or the live service.
+    llm_provider: Literal["fake", "replay", "gemini"] = Field(
+        default="fake", validation_alias=AliasChoices("PROOFMATCH_LLM_PROVIDER", "llm_provider")
+    )
+    #: Model that extracts intents and drafts explanations.
+    llm_model: str = Field(
+        default="gemini-3.5-flash-lite",
+        validation_alias=AliasChoices("PROOFMATCH_LLM_MODEL", "llm_model"),
+    )
+    #: Model that judges drafted explanations.
+    judge_model: str = Field(
+        default="gemini-3.5-flash-lite",
+        validation_alias=AliasChoices("PROOFMATCH_JUDGE_MODEL", "judge_model"),
+    )
+    #: Key for the live provider. Never logged or shown.
+    gemini_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "gemini_api_key")
+    )
+    #: Most model calls sent per UTC day.
+    llm_daily_call_cap: int = Field(default=50, ge=0)
+    #: Most model tokens (input plus output) sent per UTC day.
+    llm_daily_token_cap: int = Field(default=1_000_000, ge=0)
+    #: Where recorded model answers are kept.
+    llm_cassette_dir: Path = Field(default_factory=lambda: _default_cassette_dir())
+    #: Faults the fake provider injects, as JSON of purpose to fault. Empty means none.
+    llm_fake_faults: str = ""
+
+    #: Which embedder turns text into vectors: the local model or a hash-based stand-in.
+    embedder: Literal["fastembed", "fake"] = Field(
+        default="fastembed", validation_alias=AliasChoices("PROOFMATCH_EMBEDDER", "embedder")
+    )
+    #: Where the embedding model files are kept. Unset means the library's own default.
+    embedder_cache_dir: Path | None = Field(
+        default=None, validation_alias=AliasChoices("FASTEMBED_CACHE_PATH", "embedder_cache_dir")
+    )
 
     @model_validator(mode="after")
     def _deadline_covers_one_timeout(self) -> "Settings":
         if self.partner_deadline_s < self.partner_timeout_s:
             raise ValueError("partner_deadline_s must be at least partner_timeout_s")
+        return self
+
+    @model_validator(mode="after")
+    def _live_provider_needs_a_key(self) -> "Settings":
+        if self.llm_provider == "gemini" and not (
+            self.gemini_api_key and self.gemini_api_key.get_secret_value()
+        ):
+            raise ValueError("gemini_api_key is required when llm_provider is gemini")
         return self
 
 

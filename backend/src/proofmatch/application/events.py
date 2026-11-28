@@ -22,12 +22,23 @@ from pydantic import (
     WithJsonSchema,
 )
 
+from proofmatch.domain.claims import VerifiedClaim
+from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.run_state import RunStatus
+from proofmatch.domain.verifier import BlockReason
 
 __all__ = [
     "SCHEMA_VERSION",
     "Cents",
+    "ClaimBlockedData",
+    "ClaimBlockedEvent",
     "DecimalStr",
+    "ExplanationVerifiedData",
+    "ExplanationVerifiedEvent",
+    "InputChoice",
+    "InputQuestion",
+    "InputRequestedData",
+    "InputRequestedEvent",
     "IntentChip",
     "IntentParsedData",
     "IntentParsedEvent",
@@ -43,6 +54,9 @@ __all__ = [
     "PartnersContactedData",
     "PartnersContactedEvent",
     "ReasonCount",
+    "RedactionAppliedData",
+    "RedactionAppliedEvent",
+    "RedactionCount",
     "RunCompletedData",
     "RunCompletedEvent",
     "RunEvent",
@@ -50,6 +64,8 @@ __all__ = [
     "RunFailedEvent",
     "RunStatusData",
     "RunStatusEvent",
+    "VerifiedClaimOut",
+    "verified_claim_out",
 ]
 
 #: Version of the payload shapes below, stored with every persisted event.
@@ -110,6 +126,26 @@ class RunStatusData(_Model):
 
 class IntentParsedData(_Model):
     fields: list[IntentChip]
+
+
+class InputChoice(_Model):
+    value: str
+    label: str
+
+
+class InputQuestion(_Model):
+    """One fixed question. ``choices`` is empty unless ``kind`` is ``choice``."""
+
+    field: str
+    prompt: str
+    kind: Literal["choice", "money", "state"]
+    choices: list[InputChoice]
+
+
+class InputRequestedData(_Model):
+    """What the run still needs from the person before it can match."""
+
+    questions: list[InputQuestion]
 
 
 class PartnerContact(_Model):
@@ -177,6 +213,53 @@ class RunFailedData(_Model):
     retryable: bool
 
 
+class RedactionCount(_Model):
+    """How many values of one type were masked. The values themselves are never reported."""
+
+    type: RedactionType
+    count: Annotated[int, Field(strict=True, ge=1)]
+
+
+class RedactionAppliedData(_Model):
+    types: list[RedactionCount]
+
+
+class VerifiedClaimOut(_Model):
+    """A claim a person may be shown. The evidence offsets are served by the evidence call."""
+
+    claim_id: str
+    kind: Literal["fact", "term", "rationale"]
+    text: str
+    field_ref: str | None = None
+    chunk_id: str | None = None
+
+
+def verified_claim_out(claim: VerifiedClaim) -> VerifiedClaimOut:
+    """The client's view of a verified claim. Only a verified claim can be turned into one."""
+    return VerifiedClaimOut(
+        claim_id=str(claim.claim_id),
+        kind=claim.kind,
+        text=claim.text,
+        field_ref=claim.field_ref,
+        chunk_id=None if claim.chunk_id is None else str(claim.chunk_id),
+    )
+
+
+class ExplanationVerifiedData(_Model):
+    """Everything shown about one offer: its facts, its verified term claims and a rationale."""
+
+    quote_id: str
+    claims: list[VerifiedClaimOut]
+
+
+class ClaimBlockedData(_Model):
+    """A drafted claim that was not shown. It says which and why, never what it said."""
+
+    quote_id: str
+    kind: Literal["term", "rationale"]
+    reason: BlockReason
+
+
 class _Envelope(_Model):
     seq: Annotated[int, Field(strict=True, ge=1)]
     run_id: UUID
@@ -188,9 +271,19 @@ class RunStatusEvent(_Envelope):
     data: RunStatusData
 
 
+class RedactionAppliedEvent(_Envelope):
+    type: Literal["redaction.applied"]
+    data: RedactionAppliedData
+
+
 class IntentParsedEvent(_Envelope):
     type: Literal["intent.parsed"]
     data: IntentParsedData
+
+
+class InputRequestedEvent(_Envelope):
+    type: Literal["input.requested"]
+    data: InputRequestedData
 
 
 class PartnersContactedEvent(_Envelope):
@@ -213,6 +306,16 @@ class OffersRankedEvent(_Envelope):
     data: OffersRankedData
 
 
+class ExplanationVerifiedEvent(_Envelope):
+    type: Literal["explanation.verified"]
+    data: ExplanationVerifiedData
+
+
+class ClaimBlockedEvent(_Envelope):
+    type: Literal["claim.blocked"]
+    data: ClaimBlockedData
+
+
 class RunCompletedEvent(_Envelope):
     type: Literal["run.completed"]
     data: RunCompletedData
@@ -225,11 +328,15 @@ class RunFailedEvent(_Envelope):
 
 RunEvent = Annotated[
     RunStatusEvent
+    | RedactionAppliedEvent
     | IntentParsedEvent
+    | InputRequestedEvent
     | PartnersContactedEvent
     | PartnerRespondedEvent
     | PartnerFailedEvent
     | OffersRankedEvent
+    | ExplanationVerifiedEvent
+    | ClaimBlockedEvent
     | RunCompletedEvent
     | RunFailedEvent,
     Field(discriminator="type"),

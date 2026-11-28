@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import uuid
 
 import pytest
 
@@ -10,11 +11,14 @@ from proofmatch.application.runs import (
     IdempotencyKeyInvalid,
     IdempotencyKeyMissing,
     InvalidMessage,
+    RunService,
     compute_request_hash,
     validate_idempotency_key,
     validate_message,
 )
+from proofmatch.domain.redaction import RedactionType
 from tests.conftest import VALID_SECRET
+from tests.fakes import InMemoryRunRepository, ManualClock, RecordingBus, RecordingExecutor
 
 EMOJI = "\N{GRINNING FACE}"
 
@@ -82,3 +86,34 @@ def test_request_hash_depends_on_message_and_secret() -> None:
     assert base == compute_request_hash(VALID_SECRET, "one")
     assert base != compute_request_hash(VALID_SECRET, "two")
     assert base != compute_request_hash("o" * 32, "one")
+
+
+def _service() -> tuple[RunService, InMemoryRunRepository]:
+    repository = InMemoryRunRepository(ManualClock())
+    service = RunService(repository, VALID_SECRET, RecordingExecutor(), RecordingBus())
+    return service, repository
+
+
+@pytest.mark.anyio
+async def test_create_hands_the_repository_the_redacted_message_only() -> None:
+    service, repository = _service()
+    message = "I need 8k, call (512) 555-0100"
+    created = await service.create(uuid.uuid4(), "idem-key-01", message)
+    redaction = repository.redaction_of(created.run.run_id)
+    assert redaction is not None
+    assert redaction.text == "I need 8k, call [PHONE]"
+    assert dict(redaction.counts) == {RedactionType.PHONE: 1}
+    assert [e.type for e in repository.events_of(created.run.run_id)] == [
+        "run.status",
+        "redaction.applied",
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_request_hash_is_taken_over_the_raw_message() -> None:
+    service, repository = _service()
+    session_id = uuid.uuid4()
+    await service.create(session_id, "idem-key-01", "call 512-555-0100")
+    stored_hash = repository.request_hash_of(session_id, "idem-key-01")
+    assert stored_hash == compute_request_hash(VALID_SECRET, "call 512-555-0100")
+    assert stored_hash != compute_request_hash(VALID_SECRET, "call [PHONE]")

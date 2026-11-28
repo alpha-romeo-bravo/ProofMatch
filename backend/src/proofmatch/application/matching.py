@@ -1,8 +1,10 @@
 """The match pipeline: from an intent to ranked offers, or an honest reason for none.
 
-Stages: parse (server-written chips), prefilter the catalog (every exclusion kept with its
+Stages: parse (read the intent; stop and ask when a required field is missing; otherwise
+server-written chips), prefilter the catalog (every exclusion kept with its
 reasons), ask each partner that has an eligible product for terms concurrently, price the
-validated terms with loan math, rank deterministically, complete.
+validated terms with loan math, rank deterministically, explain the top offers (the model
+drafts, the verifier checks, nothing unverified is shown), complete.
 
 Rules this module keeps:
 
@@ -25,10 +27,18 @@ from uuid import UUID, uuid4
 import structlog
 
 from proofmatch.application.chips import intent_chips
+from proofmatch.application.explaining import (
+    PROMPT_VERSION,
+    Explainer,
+    ExplainOffer,
+    claim_records,
+    explanation_events,
+)
 from proofmatch.application.orchestrator import status_event
 from proofmatch.application.ports import (
     CatalogRepository,
     ExclusionRecord,
+    IntentResolution,
     IntentSource,
     NewEvent,
     PartnerCallRecord,
@@ -44,9 +54,12 @@ from proofmatch.application.ports import (
     RunRecords,
 )
 from proofmatch.domain.catalog import ProductRules
+from proofmatch.domain.claims import OfferFacts
 from proofmatch.domain.eligibility import Eligible, Excluded, check_eligibility
 from proofmatch.domain.intent import Intent
+from proofmatch.domain.intent_draft import missing_required
 from proofmatch.domain.loan_math import LoanFigures, price_loan
+from proofmatch.domain.questions import Question, questions_for
 from proofmatch.domain.ranker import (
     RANKER_VERSION,
     RankableQuote,
@@ -82,6 +95,19 @@ class _Priced:
     terms: PartnerTerms
 
 
+def question_data(questions: Sequence[Question]) -> list[dict[str, Any]]:
+    """The ``input.requested`` payload for ``questions``."""
+    return [
+        {
+            "field": question.field,
+            "prompt": question.prompt,
+            "kind": question.kind,
+            "choices": [{"value": c.value, "label": c.label} for c in question.choices],
+        }
+        for question in questions
+    ]
+
+
 def _decimal_text(value: Decimal) -> str:
     return format(value, "f")
 
@@ -102,26 +128,36 @@ class MatchingPipeline:
         catalog: CatalogRepository,
         gateway: PartnerGateway,
         partner_deadline_s: float,
+        explainer: Explainer,
     ) -> None:
         self._intents = intents
         self._catalog = catalog
         self._gateway = gateway
         self._deadline_s = partner_deadline_s
+        self._explainer = explainer
 
     async def run(self, ctx: RunContext) -> None:
+        if ctx.status is RunStatus.RECEIVED:
+            await ctx.advance(RunStatus.PARSING, [status_event(RunStatus.PARSING)])
+        # A run given its answers is already in PARSING and goes on from there.
         resolution = await self._intents.resolve(ctx.run_id)
-        intent = resolution.intent
-        # Only where the intent came from is logged, never its content.
-        _log.info("intent.resolved", intent_source=resolution.source)
+        # Only where the intent came from and how many fields failed their checks is logged,
+        # never the intent, the evidence or the message.
+        _log.info(
+            "intent.resolved", intent_source=resolution.source, dropped_fields=resolution.dropped
+        )
+        draft = resolution.draft
+        missing = missing_required(draft)
+        if missing:
+            await self._wait_for_answers(ctx, resolution, missing)
+            return
 
+        reasons = list(dict.fromkeys(resolution.degraded_reasons))
+        intent = draft.complete()
         products = await self._catalog.current_products()
         partners = {partner.key: partner for partner in await self._catalog.partners()}
-        await ctx.advance(
-            RunStatus.PARSING,
-            [
-                status_event(RunStatus.PARSING),
-                NewEvent("intent.parsed", {"fields": intent_chips(intent)}),
-            ],
+        await ctx.append(
+            [NewEvent("intent.parsed", {"fields": intent_chips(intent)})],
             records=RunRecords(
                 catalog_version=await self._catalog.catalog_version(), intent=intent
             ),
@@ -151,7 +187,7 @@ class MatchingPipeline:
             ),
         )
         if not contacted:
-            await self._complete_without_offers(ctx, excluded, degraded=False)
+            await self._complete_without_offers(ctx, excluded, reasons)
             return
 
         results = await self._fan_out(ctx, intent, eligible, partners)
@@ -164,10 +200,11 @@ class MatchingPipeline:
             )
             return
 
-        degraded = bool(failed)
+        if failed and PARTNER_UNAVAILABLE not in reasons:
+            reasons.append(PARTNER_UNAVAILABLE)
         priced = self._price(intent, eligible, partners, results)
         if not priced:
-            await self._complete_without_offers(ctx, excluded, degraded=degraded)
+            await self._complete_without_offers(ctx, excluded, reasons)
             return
 
         ranked = rank_quotes(
@@ -195,7 +232,27 @@ class MatchingPipeline:
                 ],
             ),
         )
-        await self._complete(ctx, degraded=degraded, no_match=None)
+        top = [self._explain_offer(by_id[r.quote_id], r) for r in ranked[:TOP_OFFERS]]
+        await self._explain(ctx, top, reasons)
+
+    @staticmethod
+    async def _wait_for_answers(
+        ctx: RunContext, resolution: IntentResolution, missing: list[str]
+    ) -> None:
+        """Stop in ``NEEDS_INPUT`` with the known fields shown and the missing ones asked."""
+        draft = resolution.draft
+        chips = intent_chips(draft)
+        if chips:
+            await ctx.append([NewEvent("intent.parsed", {"fields": chips})])
+        await ctx.advance(
+            RunStatus.NEEDS_INPUT,
+            [
+                status_event(RunStatus.NEEDS_INPUT),
+                NewEvent("input.requested", {"questions": question_data(questions_for(missing))}),
+            ],
+            degraded_reasons=resolution.degraded_reasons,
+            records=RunRecords(partial_intent=draft),
+        )
 
     @staticmethod
     def _prefilter(
@@ -351,6 +408,43 @@ class MatchingPipeline:
         }
 
     @staticmethod
+    def _explain_offer(item: _Priced, ranked: RankedQuote) -> ExplainOffer:
+        """What the explainer is given: the figures and the ranking components, no names."""
+        rules = item.candidate.rules
+        return ExplainOffer(
+            quote_id=item.quote_id,
+            product_version_id=rules.product_version_id,
+            facts=OfferFacts(
+                quote_id=item.quote_id,
+                figures=item.figures,
+                prepayment_penalty=rules.prepayment_penalty,
+                late_fee_cents=rules.late_fee_cents,
+            ),
+            components=ranked.components,
+        )
+
+    async def _explain(
+        self, ctx: RunContext, offers: Sequence[ExplainOffer], reasons: Sequence[str]
+    ) -> None:
+        """Draft, verify and complete. Facts always reach the person, whatever the model does."""
+        await ctx.advance(
+            RunStatus.EXPLAINING,
+            [status_event(RunStatus.EXPLAINING)],
+            records=RunRecords(prompt_version=PROMPT_VERSION),
+        )
+        drafted = await self._explainer.draft(ctx.run_id, offers)
+        if not drafted.failed:
+            await ctx.advance(RunStatus.VERIFYING, [status_event(RunStatus.VERIFYING)])
+        outcome = await self._explainer.verify(ctx.run_id, drafted)
+        await self._complete(
+            ctx,
+            list(dict.fromkeys([*reasons, *outcome.degraded])),
+            no_match=None,
+            events=explanation_events(outcome),
+            records=RunRecords(claims=claim_records(outcome)),
+        )
+
+    @staticmethod
     def _quote_record(item: _Priced) -> QuoteRecord:
         rules = item.candidate.rules
         terms = item.terms
@@ -378,20 +472,30 @@ class MatchingPipeline:
         self,
         ctx: RunContext,
         excluded: Sequence[tuple[ProductRules, Excluded]],
-        *,
-        degraded: bool,
+        reasons: Sequence[str],
     ) -> None:
-        await self._complete(
-            ctx, degraded=degraded, no_match={"reason_counts": _reason_counts(excluded)}
-        )
+        await self._complete(ctx, reasons, no_match={"reason_counts": _reason_counts(excluded)})
 
     @staticmethod
     async def _complete(
-        ctx: RunContext, *, degraded: bool, no_match: dict[str, Any] | None
+        ctx: RunContext,
+        reasons: Sequence[str],
+        *,
+        no_match: dict[str, Any] | None,
+        events: Sequence[NewEvent] = (),
+        records: RunRecords | None = None,
     ) -> None:
-        reasons = [PARTNER_UNAVAILABLE] if degraded else []
-        status = RunStatus.COMPLETED_DEGRADED if degraded else RunStatus.COMPLETED
-        data: dict[str, Any] = {"status": status.value, "degraded_reasons": reasons}
+        """Complete the run: degraded exactly when there is any reason, all of them reported.
+
+        ``events`` and ``records`` are written in the same step, before the completion event.
+        """
+        status = RunStatus.COMPLETED_DEGRADED if reasons else RunStatus.COMPLETED
+        data: dict[str, Any] = {"status": status.value, "degraded_reasons": list(reasons)}
         if no_match is not None:
             data["no_match"] = no_match
-        await ctx.advance(status, [NewEvent("run.completed", data)], degraded_reasons=reasons)
+        await ctx.advance(
+            status,
+            [*events, NewEvent("run.completed", data)],
+            degraded_reasons=reasons,
+            records=records,
+        )

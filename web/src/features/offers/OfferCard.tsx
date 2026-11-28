@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
-import type { OfferSummary } from "@/lib/api/types";
+import type { OfferSummary, VerifiedClaimOut } from "@/lib/api/types";
 import { formatApr, formatCents } from "@/lib/format";
+import { OfferClaims } from "./OfferClaims";
 
 function Figure({ label, value }: { label: string; value: string }) {
   return (
@@ -11,8 +12,21 @@ function Figure({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** One ranked offer. Every figure comes from the API as cents or a decimal string. */
-export function OfferCard({ offer }: { offer: OfferSummary }) {
+/**
+ * One ranked offer. Every figure comes from the API as cents or a decimal
+ * string. The claims arrive after the offer, so the card is complete without them.
+ */
+export function OfferCard({
+  runId,
+  offer,
+  claims,
+  removed = 0,
+}: {
+  runId: string;
+  offer: OfferSummary;
+  claims?: readonly VerifiedClaimOut[];
+  removed?: number;
+}) {
   const likely = offer.match_status === "likely";
   return (
     <article
@@ -52,6 +66,10 @@ export function OfferCard({ offer }: { offer: OfferSummary }) {
         <Figure label="You receive" value={formatCents(offer.net_received_cents)} />
         <Figure label="APR" value={formatApr(offer.apr)} />
       </dl>
+
+      {(claims && claims.length > 0) || removed > 0 ? (
+        <OfferClaims runId={runId} claims={claims ?? []} removed={removed} />
+      ) : null}
     </article>
   );
 }

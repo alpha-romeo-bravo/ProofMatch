@@ -4,7 +4,7 @@ Bodies carry ``type``, ``title``, ``status``, ``code`` and ``request_id``.
 Nothing from the request, and no exception text, is ever echoed back.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from typing import cast
 
@@ -38,6 +38,13 @@ _STATUS_CODES = {
 }
 
 
+class FieldProblem(BaseModel):
+    """Where a request value was refused and why, never the value itself."""
+
+    loc: list[str | int]
+    type: str
+
+
 class ProblemDetails(BaseModel):
     """Shape of every error body, for the OpenAPI document."""
 
@@ -47,6 +54,7 @@ class ProblemDetails(BaseModel):
     code: str
     request_id: str
     retryable: bool | None = None
+    errors: list[FieldProblem] | None = None
 
 
 class AppError(Exception):
@@ -72,6 +80,7 @@ def problem_response(
     title: str,
     request_id: str,
     retryable: bool = False,
+    errors: Sequence[Mapping[str, object]] | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     body: dict[str, object] = {
@@ -83,6 +92,8 @@ def problem_response(
     }
     if retryable:
         body["retryable"] = True
+    if errors:
+        body["errors"] = [dict(problem) for problem in errors]
     return JSONResponse(
         body,
         status_code=status,
@@ -140,14 +151,22 @@ async def _handle_http_exception(request: Request, exc: Exception) -> JSONRespon
 async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
     error = cast(RequestValidationError, exc)
     request_id = request_id_of(request)
-    # Locations and error kinds only: submitted values must not reach the logs.
-    problems = [{"loc": list(e["loc"]), "type": e["type"]} for e in error.errors()]
+    # Locations and error kinds only: submitted values must not reach the logs or the reply.
+    # The name of an unexpected key is submitted text too, so that location stops at its parent.
+    problems = [
+        {
+            "loc": list(e["loc"][:-1] if e["type"] == "extra_forbidden" else e["loc"]),
+            "type": e["type"],
+        }
+        for e in error.errors()
+    ]
     _log.info("http.request.invalid", request_id=request_id, problems=problems)
     return problem_response(
         status=422,
         code="invalid_request",
         title="The request could not be processed",
         request_id=request_id,
+        errors=problems,
     )
 
 

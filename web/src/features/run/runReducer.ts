@@ -1,4 +1,13 @@
-import type { IntentChip, OfferSummary, RunEvent, RunSnapshot, RunStatus } from "@/lib/api/types";
+import type {
+  InputQuestion,
+  IntentChip,
+  OfferSummary,
+  RedactionType,
+  RunEvent,
+  RunSnapshot,
+  RunStatus,
+  VerifiedClaimOut,
+} from "@/lib/api/types";
 
 export type PartnerProgress = {
   partnerKey: string;
@@ -24,6 +33,14 @@ export type RunState = {
   /** Why no offer was produced, in the order the API sent the reasons; `null` otherwise. */
   noMatch: { reasonCodes: string[] } | null;
   failure?: { code: string; retryable: boolean };
+  /** Kinds of private detail masked in the message, each once, in the order first reported. */
+  redaction: RedactionType[];
+  /** What the run waits to be told, in the order asked; `null` unless the run is waiting. */
+  questions: InputQuestion[] | null;
+  /** The verified claims of each offer, by quote id. */
+  claims: Record<string, VerifiedClaimOut[]>;
+  /** How many drafted statements were withheld for each offer, by quote id. */
+  removed: Record<string, number>;
 };
 
 const TERMINAL: readonly RunStatus[] = ["COMPLETED", "COMPLETED_DEGRADED", "FAILED", "CANCELLED"];
@@ -43,6 +60,19 @@ export function initialRunState(runId: string): RunState {
     offers: [],
     degradedReasons: [],
     noMatch: null,
+    redaction: [],
+    questions: null,
+    claims: {},
+    removed: {},
+  };
+}
+
+/** Questions belong to the waiting state only: once the status moves on they are gone. */
+function withStatus(state: RunState, status: RunStatus): RunState {
+  return {
+    ...state,
+    status,
+    questions: status === "NEEDS_INPUT" ? state.questions : null,
   };
 }
 
@@ -56,7 +86,24 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
   const next = { ...state, lastSeq: event.seq };
   switch (event.type) {
     case "run.status":
-      return { ...next, status: event.data.status };
+      return withStatus(next, event.data.status);
+    case "redaction.applied": {
+      const seen = new Set(state.redaction);
+      for (const { type } of event.data.types) seen.add(type);
+      return { ...next, redaction: [...seen] };
+    }
+    case "input.requested":
+      return { ...next, questions: event.data.questions };
+    case "explanation.verified":
+      return { ...next, claims: { ...state.claims, [event.data.quote_id]: event.data.claims } };
+    case "claim.blocked":
+      return {
+        ...next,
+        removed: {
+          ...state.removed,
+          [event.data.quote_id]: (state.removed[event.data.quote_id] ?? 0) + 1,
+        },
+      };
     case "intent.parsed":
       return { ...next, intent: event.data.fields };
     case "partners.contacted":
@@ -97,8 +144,7 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
       return { ...next, offers: [...event.data.offers].sort((a, b) => a.rank - b.rank) };
     case "run.completed":
       return {
-        ...next,
-        status: event.data.status,
+        ...withStatus(next, event.data.status),
         degradedReasons: event.data.degraded_reasons,
         noMatch: event.data.no_match
           ? { reasonCodes: event.data.no_match.reason_counts.map((entry) => entry.reason_code) }
@@ -106,8 +152,7 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
       };
     case "run.failed":
       return {
-        ...next,
-        status: "FAILED",
+        ...withStatus(next, "FAILED"),
         failure: { code: event.data.code, retryable: event.data.retryable },
       };
     default:

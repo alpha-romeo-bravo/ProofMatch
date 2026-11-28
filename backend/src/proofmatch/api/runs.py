@@ -31,10 +31,18 @@ from proofmatch.domain.run_state import RunStatus
 from proofmatch.observability.context import bind_run
 
 __all__ = [
+    "MAX_CENTS",
+    "MAX_RATE_PCT",
+    "MAX_TERM_MONTHS",
+    "PROBLEMS",
     "CancelRunResponse",
+    "Cents",
     "CreateRunRequest",
     "CreateRunResponse",
     "IntentRequest",
+    "Months",
+    "PositiveCents",
+    "RunServiceDep",
     "RunSnapshotResponse",
     "build_runs_router",
 ]
@@ -43,13 +51,13 @@ _log = structlog.get_logger(__name__)
 
 
 # Generous ceilings that keep every value inside the database column types.
-_MAX_CENTS = 10**12
-_MAX_TERM_MONTHS = 600
-_MAX_RATE_PCT = 1000
+MAX_CENTS = 10**12
+MAX_TERM_MONTHS = 600
+MAX_RATE_PCT = 1000
 
-_Cents = Annotated[int, Field(strict=True, ge=0, le=_MAX_CENTS)]
-_PositiveCents = Annotated[int, Field(strict=True, ge=1, le=_MAX_CENTS)]
-_Months = Annotated[int, Field(strict=True, ge=1, le=_MAX_TERM_MONTHS)]
+Cents = Annotated[int, Field(strict=True, ge=0, le=MAX_CENTS)]
+PositiveCents = Annotated[int, Field(strict=True, ge=1, le=MAX_CENTS)]
+Months = Annotated[int, Field(strict=True, ge=1, le=MAX_TERM_MONTHS)]
 
 
 class IntentRequest(BaseModel):
@@ -57,20 +65,20 @@ class IntentRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    amount_cents: _PositiveCents
+    amount_cents: PositiveCents
     purpose: Purpose
     credit_band: CreditBand
-    annual_income_cents: _Cents
+    annual_income_cents: Cents
     employment: Employment
     state: str = Field(min_length=2, max_length=2)
-    monthly_debt_cents: _Cents | None = None
-    preferred_term_months: _Months | None = None
-    max_monthly_payment_cents: _PositiveCents | None = None
+    monthly_debt_cents: Cents | None = None
+    preferred_term_months: Months | None = None
+    max_monthly_payment_cents: PositiveCents | None = None
     current_debt_apr: DecimalStr | None = None
 
     def to_intent(self) -> Intent:
         """The domain intent; raises ``ValueError`` for a value the domain rejects."""
-        if self.current_debt_apr is not None and not 0 <= self.current_debt_apr <= _MAX_RATE_PCT:
+        if self.current_debt_apr is not None and not 0 <= self.current_debt_apr <= MAX_RATE_PCT:
             raise ValueError("current_debt_apr out of range")
         return Intent(
             amount_cents=self.amount_cents,
@@ -114,6 +122,8 @@ class RunSnapshotResponse(BaseModel):
     status: RunStatus
     events: list[RunEvent]
     degraded_reasons: list[str]
+    #: Set for a run started by editing an earlier one.
+    parent_run_id: UUID | None = None
 
 
 def get_run_repository(request: Request) -> RunRepository:
@@ -141,12 +151,12 @@ def get_run_service(
     return RunService(repository, settings.session_secret.get_secret_value(), executor, bus)
 
 
-_Service = Annotated[RunService, Depends(get_run_service)]
+RunServiceDep = Annotated[RunService, Depends(get_run_service)]
 
-_PROBLEMS: dict[int | str, dict[str, object]] = {
+PROBLEMS: dict[int | str, dict[str, object]] = {
     400: {"model": ProblemDetails, "description": "Missing or malformed Idempotency-Key"},
     404: {"model": ProblemDetails, "description": "Run not found"},
-    409: {"model": ProblemDetails, "description": "Run already finished"},
+    409: {"model": ProblemDetails, "description": "Run already finished or busy"},
     413: {"model": ProblemDetails, "description": "Request body too large"},
     422: {"model": ProblemDetails, "description": "Invalid message or reused Idempotency-Key"},
 }
@@ -161,16 +171,16 @@ def build_runs_router() -> APIRouter:
         response_model=CreateRunResponse,
         responses={
             200: {"model": CreateRunResponse, "description": "Replay of an earlier request"},
-            400: _PROBLEMS[400],
-            413: _PROBLEMS[413],
-            422: _PROBLEMS[422],
+            400: PROBLEMS[400],
+            413: PROBLEMS[413],
+            422: PROBLEMS[422],
         },
     )
     async def create_run(
         body: CreateRunRequest,
         response: Response,
         session_id: CurrentSession,
-        service: _Service,
+        service: RunServiceDep,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> CreateRunResponse:
         try:
@@ -213,10 +223,10 @@ def build_runs_router() -> APIRouter:
     @router.get(
         "/runs/{run_id}",
         response_model=RunSnapshotResponse,
-        responses={404: _PROBLEMS[404]},
+        responses={404: PROBLEMS[404]},
     )
     async def get_run(
-        run_id: UUID, session_id: CurrentSession, service: _Service
+        run_id: UUID, session_id: CurrentSession, service: RunServiceDep
     ) -> RunSnapshotResponse:
         try:
             detail = await service.get(session_id, run_id)
@@ -227,16 +237,17 @@ def build_runs_router() -> APIRouter:
             status=detail.run.status,
             events=detail.events,
             degraded_reasons=list(detail.run.degraded_reasons),
+            parent_run_id=detail.run.parent_run_id,
         )
 
     @router.post(
         "/runs/{run_id}/cancel",
         status_code=202,
         response_model=CancelRunResponse,
-        responses={404: _PROBLEMS[404], 409: _PROBLEMS[409]},
+        responses={404: PROBLEMS[404], 409: PROBLEMS[409]},
     )
     async def cancel_run(
-        run_id: UUID, session_id: CurrentSession, service: _Service
+        run_id: UUID, session_id: CurrentSession, service: RunServiceDep
     ) -> CancelRunResponse:
         try:
             await service.cancel(session_id, run_id)

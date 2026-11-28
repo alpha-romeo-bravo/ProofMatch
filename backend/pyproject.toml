@@ -7,7 +7,9 @@ dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
+    "fastembed>=0.9.1,<0.10",
     "httpx>=0.29.0",
+    "pgvector>=0.5.1,<0.6",
     "pydantic-settings>=2.16.3",
     "redis>=8.2.0",
     "sqlalchemy[asyncio]>=2.1.9",
@@ -34,8 +36,11 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration'"
-markers = ["integration: needs the Compose Postgres and Redis"]
+addopts = "-m 'not integration and not live'"
+markers = [
+    "integration: needs the Compose Postgres and Redis",
+    "live: calls the real model service; run only on purpose with -m live",
+]
 
 [tool.ruff]
 line-length = 100
@@ -97,6 +102,12 @@ name = "Application imports no SDK, SQL or web framework"
 type = "forbidden"
 source_modules = ["proofmatch.application"]
 forbidden_modules = ["sqlalchemy", "asyncpg", "redis", "httpx", "fastapi"]
+
+[[tool.importlinter.contracts]]
+name = "Domain and application import no numeric or embedding runtime"
+type = "forbidden"
+source_modules = ["proofmatch.domain", "proofmatch.application"]
+forbidden_modules = ["numpy", "fastembed", "onnxruntime"]
 
 [[tool.importlinter.contracts]]
 name = "API does not import adapters; only main wires them"

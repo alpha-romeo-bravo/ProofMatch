@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 
 const MESSAGE =
-  "I want $8,000 to pay off two cards. I make about 4k a month, credit is fair, I live in Texas.";
+  "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, credit is fair, I live in Texas.";
 const API_READY_URL = "http://127.0.0.1:8000/readyz";
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const COMPOSE = ["compose", "-f", "compose.yaml", "-f", "compose.drills.yaml"];
@@ -77,4 +77,31 @@ test("drill: an API killed mid-run ends in the interrupted view", async ({ page 
     ),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+});
+
+test("drill @model-off: every field is asked, then offers come with standard explanations", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await ask(page);
+
+  await expect(page.getByRole("heading", { name: "A few details first" })).toBeVisible({
+    timeout: 30_000,
+  });
+  const form = page.getByRole("form", { name: "A few details first" });
+  await form.getByLabel("How much do you want to borrow?").fill("$8,000");
+  await form.getByRole("radio", { name: "Pay off debt" }).check();
+  await form.getByRole("radio", { name: "Fair", exact: true }).check();
+  await form.getByLabel("What is your yearly income before tax?").fill("48,000");
+  await form.getByRole("radio", { name: "Employed", exact: true }).check();
+  await form.getByLabel("Which state do you live in?").fill("TX");
+  await form.getByRole("button", { name: "Continue" }).click();
+
+  await expect(page.getByText("Showing standard explanations.")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: "A few details first" })).toHaveCount(0);
+  const cards = offerCards(page);
+  expect(await cards.count()).toBeGreaterThanOrEqual(1);
+  for (let index = 0; index < (await cards.count()); index += 1) {
+    await expect(cards.nth(index).locator('[data-claim-kind="rationale"]')).toHaveCount(1);
+  }
 });

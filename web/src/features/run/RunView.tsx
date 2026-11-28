@@ -6,8 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RunSnapshot, RunStatus } from "@/lib/api/types";
 import { IntentChips } from "./IntentChips";
+import { degradedLines } from "./degradedText";
 import { PartnerProgress } from "./PartnerProgress";
+import { Questions } from "./Questions";
 import { reasonTexts } from "./reasonText";
+import { redactionText } from "./redactionText";
 import { isTerminalStatus } from "./runReducer";
 import { useRunEvents } from "./useRunEvents";
 
@@ -16,18 +19,9 @@ const WORKING_TEXT: Partial<Record<RunStatus, string>> = {
   PARSING: "Reading your request",
   QUOTING: "Asking lenders",
   RANKING: "Comparing offers",
-  EXPLAINING: "Checking explanations",
-  VERIFYING: "Checking explanations",
 };
 
 const BEFORE_QUOTES: readonly RunStatus[] = ["RECEIVED", "PARSING", "NEEDS_INPUT"];
-
-function degradedText(reasons: readonly string[]): string {
-  if (reasons.includes("partner_unavailable")) {
-    return "Some lenders did not reply, so these results may be incomplete.";
-  }
-  return "Some checks were skipped, so these results may be incomplete.";
-}
 
 const NO_REASONS_TEXT = "Lenders that could serve you did not make an offer.";
 
@@ -77,6 +71,10 @@ export function RunView({
   const quoting = !BEFORE_QUOTES.includes(state.status) || Object.keys(state.partners).length > 0;
   const noMatchReasons = reasonTexts(state.noMatch?.reasonCodes ?? []);
   const workingText = WORKING_TEXT[state.status];
+  const checking = state.status === "EXPLAINING" || state.status === "VERIFYING";
+  const waiting = state.status === "NEEDS_INPUT" && state.questions !== null;
+  const removedText = redactionText(state.redaction);
+  const degraded = degradedLines(state.degradedReasons);
 
   return (
     <main id="main" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8">
@@ -87,16 +85,22 @@ export function RunView({
 
       <IntentChips chips={state.intent} />
 
+      {removedText ? <p className="text-sm text-muted">{removedText}</p> : null}
+
       {!finished && workingText ? <p className="text-sm text-muted">{workingText}</p> : null}
+
+      {waiting && state.questions ? <Questions runId={runId} questions={state.questions} /> : null}
 
       {quoting && !cancelled ? (
         <PartnerProgress contacted={state.contacted} partners={state.partners} />
       ) : null}
 
-      {state.degradedReasons.length > 0 ? (
-        <p className="rounded-control bg-caution-tint px-4 py-3 text-sm text-caution">
-          {degradedText(state.degradedReasons)}
-        </p>
+      {degraded.length > 0 ? (
+        <div className="flex flex-col gap-1 rounded-control bg-caution-tint px-4 py-3 text-sm text-caution">
+          {degraded.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
       ) : null}
 
       {failed ? (
@@ -129,6 +133,12 @@ export function RunView({
         {state.offers.length > 0 ? offersReadyText(state.offers.length) : ""}
       </p>
 
+      {checking ? (
+        <p role="status" className="text-sm text-muted">
+          Checking explanations…
+        </p>
+      ) : null}
+
       {state.offers.length > 0 ? (
         <ol aria-label="Ranked offers" className="flex flex-col gap-4">
           {state.offers.map((offer, index) => (
@@ -137,7 +147,12 @@ export function RunView({
               className="animate-rise"
               style={{ animationDelay: `${Math.min(index, 3) * 50}ms` }}
             >
-              <OfferCard offer={offer} />
+              <OfferCard
+                runId={runId}
+                offer={offer}
+                claims={state.claims[offer.quote_id]}
+                removed={state.removed[offer.quote_id]}
+              />
             </li>
           ))}
         </ol>
@@ -162,7 +177,7 @@ export function RunView({
             </Button>
           </div>
         </div>
-      ) : !finished ? (
+      ) : !finished && !waiting ? (
         <SkeletonCards />
       ) : null}
     </main>

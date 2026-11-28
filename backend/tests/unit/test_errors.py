@@ -152,9 +152,32 @@ async def test_validation_error_is_422_problem_without_echo(
     assert response.status_code == 422
     assert response.headers["content-type"] == "application/problem+json"
     body = response.json()
-    assert set(body) == PROBLEM_KEYS
+    assert set(body) == PROBLEM_KEYS | {"errors"}
     assert body["code"] == "invalid_request"
     assert body["status"] == 422
+    assert body["errors"] == [{"loc": ["body", "count"], "type": "int_parsing"}]
+    assert marker not in response.text
+    assert marker not in log_capture.text
+
+
+async def test_an_unexpected_key_is_reported_without_its_name(
+    make_settings: SettingsFactory, log_capture: LogCapture
+) -> None:
+    app = _app(make_settings)
+
+    class Strict(BaseModel):
+        model_config = {"extra": "forbid"}
+        count: int
+
+    @app.post("/strict")
+    async def strict(body: Strict) -> Strict:
+        return body
+
+    marker = "unique-key-marker-4410"
+    response = await _request(app, "POST", "/strict", json={"count": 1, marker: 2})
+
+    assert response.status_code == 422
+    assert response.json()["errors"] == [{"loc": ["body"], "type": "extra_forbidden"}]
     assert marker not in response.text
     assert marker not in log_capture.text
 

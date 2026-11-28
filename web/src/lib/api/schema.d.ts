@@ -72,6 +72,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Run
+         * @description Answer a run waiting for input (same run id back), or change the request of a run
+         *     that finished (a new child run id back). No model is called.
+         */
+        post: operations["answer_run_v1_runs__run_id__answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}/cancel": {
         parameters: {
             query?: never;
@@ -83,6 +104,26 @@ export interface paths {
         put?: never;
         /** Cancel Run */
         post: operations["cancel_run_v1_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/{run_id}/claims/{claim_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evidence
+         * @description The evidence behind one shown claim of the caller's own run.
+         */
+        get: operations["get_evidence_v1_runs__run_id__claims__claim_id__evidence_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -110,6 +151,42 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AnswersBody
+         * @description What a person answered. Keys are the names the questions use; money is whole cents.
+         *
+         *     Every field may be left out or ``null``, meaning not given, but at least one must be given.
+         *     The bounds are those of a request that gives the whole intent at once.
+         */
+        AnswersBody: {
+            /** Amount */
+            amount?: number | null;
+            /** Annual Income */
+            annual_income?: number | null;
+            credit_band?: components["schemas"]["CreditBand"] | null;
+            /** Current Debt Apr */
+            current_debt_apr?: string | null;
+            employment?: components["schemas"]["Employment"] | null;
+            /** Max Monthly Payment */
+            max_monthly_payment?: number | null;
+            /** Monthly Debt */
+            monthly_debt?: number | null;
+            /** Preferred Term */
+            preferred_term?: number | null;
+            purpose?: components["schemas"]["Purpose"] | null;
+            /** State */
+            state?: string | null;
+        };
+        /** AnswersRequest */
+        AnswersRequest: {
+            answers: components["schemas"]["AnswersBody"];
+        };
+        /**
+         * BlockReason
+         * @description Why a draft was not released.
+         * @enum {string}
+         */
+        BlockReason: "bad_reference" | "not_grounded" | "number_not_in_quote" | "banned_phrase" | "rationale_policy" | "judge_unsupported" | "judge_contradicted" | "judge_unavailable";
         /** CancelRunResponse */
         CancelRunResponse: {
             /**
@@ -117,6 +194,41 @@ export interface components {
              * Format: uuid
              */
             run_id: string;
+        };
+        /**
+         * ClaimBlockedData
+         * @description A drafted claim that was not shown. It says which and why, never what it said.
+         */
+        ClaimBlockedData: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "term" | "rationale";
+            /** Quote Id */
+            quote_id: string;
+            reason: components["schemas"]["BlockReason"];
+        };
+        /** ClaimBlockedEvent */
+        ClaimBlockedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["ClaimBlockedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "claim.blocked";
         };
         /**
          * CreateRunRequest
@@ -145,6 +257,64 @@ export interface components {
          * @enum {string}
          */
         Employment: "employed" | "self_employed" | "retired" | "unemployed" | "student";
+        /**
+         * ExplanationVerifiedData
+         * @description Everything shown about one offer: its facts, its verified term claims and a rationale.
+         */
+        ExplanationVerifiedData: {
+            /** Claims */
+            claims: components["schemas"]["VerifiedClaimOut"][];
+            /** Quote Id */
+            quote_id: string;
+        };
+        /** ExplanationVerifiedEvent */
+        ExplanationVerifiedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["ExplanationVerifiedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "explanation.verified";
+        };
+        /**
+         * FieldEvidence
+         * @description A fact: the field behind it, named and worded by the server.
+         */
+        FieldEvidence: {
+            /** Field Ref */
+            field_ref: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "field";
+            /** Label */
+            label: string;
+            /** Value Text */
+            value_text: string;
+        };
+        /**
+         * FieldProblem
+         * @description Where a request value was refused and why, never the value itself.
+         */
+        FieldProblem: {
+            /** Loc */
+            loc: (string | number)[];
+            /** Type */
+            type: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -157,6 +327,59 @@ export interface components {
              * @constant
              */
             status: "ok";
+        };
+        /** InputChoice */
+        InputChoice: {
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * InputQuestion
+         * @description One fixed question. ``choices`` is empty unless ``kind`` is ``choice``.
+         */
+        InputQuestion: {
+            /** Choices */
+            choices: components["schemas"]["InputChoice"][];
+            /** Field */
+            field: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "choice" | "money" | "state";
+            /** Prompt */
+            prompt: string;
+        };
+        /**
+         * InputRequestedData
+         * @description What the run still needs from the person before it can match.
+         */
+        InputRequestedData: {
+            /** Questions */
+            questions: components["schemas"]["InputQuestion"][];
+        };
+        /** InputRequestedEvent */
+        InputRequestedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["InputRequestedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "input.requested";
         };
         /** IntentChip */
         IntentChip: {
@@ -382,12 +605,39 @@ export interface components {
             type: "partners.contacted";
         };
         /**
+         * PassageEvidence
+         * @description A term: a passage of the product's own document and the span of it that supports the claim.
+         *
+         *     ``evidence_start`` and ``evidence_end`` are offsets into ``content``.
+         */
+        PassageEvidence: {
+            /** Content */
+            content: string;
+            /** Document Title */
+            document_title: string;
+            /** Evidence End */
+            evidence_end: number;
+            /** Evidence Start */
+            evidence_start: number;
+            /** Heading */
+            heading: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "passage";
+            /** Product Version */
+            product_version: number;
+        };
+        /**
          * ProblemDetails
          * @description Shape of every error body, for the OpenAPI document.
          */
         ProblemDetails: {
             /** Code */
             code: string;
+            /** Errors */
+            errors?: components["schemas"]["FieldProblem"][] | null;
             /** Request Id */
             request_id: string;
             /** Retryable */
@@ -407,6 +657,32 @@ export interface components {
          * @enum {string}
          */
         Purpose: "debt_consolidation" | "home_improvement" | "major_purchase" | "medical" | "other";
+        /** RankingComponent */
+        RankingComponent: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "cost" | "affordability" | "term_fit" | "certainty";
+            /**
+             * Value
+             * @example 15.605
+             */
+            value: string;
+        };
+        /**
+         * RankingEvidence
+         * @description A rationale: the ranker's components for the offer.
+         */
+        RankingEvidence: {
+            /** Components */
+            components: components["schemas"]["RankingComponent"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "ranking";
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /** Checks */
@@ -426,6 +702,46 @@ export interface components {
             /** Reason Code */
             reason_code: string;
         };
+        /** RedactionAppliedData */
+        RedactionAppliedData: {
+            /** Types */
+            types: components["schemas"]["RedactionCount"][];
+        };
+        /** RedactionAppliedEvent */
+        RedactionAppliedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["RedactionAppliedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "redaction.applied";
+        };
+        /**
+         * RedactionCount
+         * @description How many values of one type were masked. The values themselves are never reported.
+         */
+        RedactionCount: {
+            /** Count */
+            count: number;
+            type: components["schemas"]["RedactionType"];
+        };
+        /**
+         * RedactionType
+         * @enum {string}
+         */
+        RedactionType: "ssn" | "card" | "bank_account" | "routing" | "email" | "phone" | "dob" | "address" | "name";
         /** RunCompletedData */
         RunCompletedData: {
             /** Degraded Reasons */
@@ -458,7 +774,7 @@ export interface components {
              */
             type: "run.completed";
         };
-        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
+        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["ExplanationVerifiedEvent"] | components["schemas"]["ClaimBlockedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
         /** RunFailedData */
         RunFailedData: {
             /** Code */
@@ -492,7 +808,9 @@ export interface components {
             /** Degraded Reasons */
             degraded_reasons: string[];
             /** Events */
-            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["ExplanationVerifiedEvent"] | components["schemas"]["ClaimBlockedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            /** Parent Run Id */
+            parent_run_id?: string | null;
             /**
              * Run Id
              * Format: uuid
@@ -542,6 +860,25 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * VerifiedClaimOut
+         * @description A claim a person may be shown. The evidence offsets are served by the evidence call.
+         */
+        VerifiedClaimOut: {
+            /** Chunk Id */
+            chunk_id?: string | null;
+            /** Claim Id */
+            claim_id: string;
+            /** Field Ref */
+            field_ref?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "fact" | "term" | "rationale";
+            /** Text */
+            text: string;
         };
     };
     responses: never;
@@ -703,6 +1040,88 @@ export interface operations {
             };
         };
     };
+    answer_run_v1_runs__run_id__answers_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswersRequest"];
+            };
+        };
+        responses: {
+            /** @description Replay of an earlier request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateRunResponse"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateRunResponse"];
+                };
+            };
+            /** @description Missing or malformed Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Run already finished or busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Invalid message or reused Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     cancel_run_v1_runs__run_id__cancel_post: {
         parameters: {
             query?: never;
@@ -732,8 +1151,58 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Run already finished */
+            /** @description Run already finished or busy */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_evidence_v1_runs__run_id__claims__claim_id__evidence_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                run_id: string;
+                claim_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldEvidence"] | components["schemas"]["PassageEvidence"] | components["schemas"]["RankingEvidence"];
+                };
+            };
+            /** @description The evidence has not changed */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

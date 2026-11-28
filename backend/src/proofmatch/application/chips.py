@@ -7,6 +7,7 @@ model typed is repeated back.
 from typing import Final
 
 from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose
+from proofmatch.domain.intent_draft import IntentDraft
 
 __all__ = ["format_dollars", "intent_chips"]
 
@@ -44,20 +45,30 @@ def _chip(field: str, label: str, value: str) -> dict[str, str]:
     return {"field": field, "label": label, "value": value}
 
 
-def intent_chips(intent: Intent) -> list[dict[str, str]]:
-    """Chips for every required field, then for each optional field that is present."""
-    chips = [
-        _chip("amount", "Amount", format_dollars(intent.amount_cents)),
-        _chip("purpose", "Purpose", _PURPOSE[intent.purpose]),
-        _chip(
-            "annual_income",
-            "Income",
-            f"{format_dollars(intent.annual_income_cents)} per year",
-        ),
-        _chip("credit_band", "Credit", _CREDIT[intent.credit_band]),
-        _chip("employment", "Employment", _EMPLOYMENT[intent.employment]),
-        _chip("state", "State", intent.state),
-    ]
+def intent_chips(intent: Intent | IntentDraft) -> list[dict[str, str]]:
+    """Chips for each required field that is known, then for each optional field that is.
+
+    A complete ``Intent`` always has all six required chips.
+    """
+    chips: list[dict[str, str]] = []
+    if intent.amount_cents is not None:
+        chips.append(_chip("amount", "Amount", format_dollars(intent.amount_cents)))
+    if intent.purpose is not None:
+        chips.append(_chip("purpose", "Purpose", _PURPOSE[intent.purpose]))
+    if intent.annual_income_cents is not None:
+        chips.append(
+            _chip(
+                "annual_income",
+                "Income",
+                f"{format_dollars(intent.annual_income_cents)} per year",
+            )
+        )
+    if intent.credit_band is not None:
+        chips.append(_chip("credit_band", "Credit", _CREDIT[intent.credit_band]))
+    if intent.employment is not None:
+        chips.append(_chip("employment", "Employment", _EMPLOYMENT[intent.employment]))
+    if intent.state is not None:
+        chips.append(_chip("state", "State", intent.state))
     if intent.monthly_debt_cents is not None:
         chips.append(
             _chip(

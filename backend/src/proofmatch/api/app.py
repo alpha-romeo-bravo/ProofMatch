@@ -6,8 +6,10 @@ from fastapi import FastAPI
 from starlette.types import Lifespan
 
 from proofmatch import __version__
+from proofmatch.api.answers import build_answers_router
 from proofmatch.api.errors import install_error_handlers
 from proofmatch.api.events_stream import build_events_router
+from proofmatch.api.evidence import build_evidence_router
 from proofmatch.api.health import build_health_router
 from proofmatch.api.middleware import (
     BodySizeLimitMiddleware,
@@ -44,6 +46,8 @@ def create_app(
     app.add_middleware(RequestIdMiddleware)
     app.include_router(build_health_router(probes))
     app.include_router(build_runs_router())
+    app.include_router(build_answers_router())
     app.include_router(build_events_router())
+    app.include_router(build_evidence_router())
     register_run_event_schemas(app)
     return app
