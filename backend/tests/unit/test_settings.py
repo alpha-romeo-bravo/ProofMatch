@@ -191,8 +191,8 @@ def test_partner_protection_values_are_validated(
 def test_model_provider_defaults(make_settings: SettingsFactory) -> None:
     settings = make_settings()
     assert settings.llm_provider == "fake"
-    assert settings.llm_model == "gemini-3.8-flash"
-    assert settings.judge_model == "gemini-3.8-flash"
+    assert settings.llm_model == "gemini-3.5-flash-lite"
+    assert settings.judge_model == "gemini-3.5-flash-lite"
     assert settings.gemini_api_key is None
     assert settings.llm_daily_call_cap == 50
     assert settings.llm_daily_token_cap == 1_000_000

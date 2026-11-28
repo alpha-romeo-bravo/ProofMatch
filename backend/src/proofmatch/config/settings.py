@@ -76,12 +76,12 @@ class Settings(BaseSettings):
     )
     #: Model that extracts intents and drafts explanations.
     llm_model: str = Field(
-        default="gemini-3.8-flash",
+        default="gemini-3.5-flash-lite",
         validation_alias=AliasChoices("PROOFMATCH_LLM_MODEL", "llm_model"),
     )
     #: Model that judges drafted explanations.
     judge_model: str = Field(
-        default="gemini-3.8-flash",
+        default="gemini-3.5-flash-lite",
         validation_alias=AliasChoices("PROOFMATCH_JUDGE_MODEL", "judge_model"),
     )
     #: Key for the live provider. Never logged or shown.
