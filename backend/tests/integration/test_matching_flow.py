@@ -52,7 +52,16 @@ async def test_a_message_run_matches_against_the_catalog_end_to_end(
         "run.status",
         "partners.contacted",
     ]
-    assert types[-3:] == ["run.status", "offers.ranked", "run.completed"]
+    assert types[-8:] == [
+        "run.status",
+        "offers.ranked",
+        "run.status",
+        "run.status",
+        "explanation.verified",
+        "explanation.verified",
+        "explanation.verified",
+        "run.completed",
+    ]
     contacted = events_of(snapshot, "partners.contacted")[0]["partners"]
     responded = events_of(snapshot, "partner.responded")
     assert len(contacted) >= 3

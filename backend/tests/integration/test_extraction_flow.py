@@ -60,7 +60,7 @@ async def test_a_complete_message_is_read_and_matched(build_stack: Callable[...,
         "4800000"
     )
     assert await scalar(stack.engine, "SELECT partial_intent IS NULL FROM runs")
-    assert len(stack.model.requests) == 1
+    assert len(stack.model.of("extract")) == 1
     assert (
         await scalar(
             stack.engine,
@@ -75,8 +75,11 @@ async def test_a_posted_intent_never_reaches_the_model(build_stack: Callable[...
     snapshot = await run_to_end(stack, {"intent": POSTED})
 
     assert snapshot["status"] == "COMPLETED"
-    assert stack.model.requests == []
-    assert await scalar(stack.engine, "SELECT count(*) FROM llm_calls") == 0
+    assert stack.model.of("extract") == []
+    assert (
+        await scalar(stack.engine, "SELECT count(*) FROM llm_calls WHERE purpose = 'extract'") == 0
+    )
+    assert len(stack.model.of("explain")) == 1
 
 
 async def test_a_message_without_a_state_waits_for_one_answer(
@@ -193,8 +196,14 @@ async def test_the_model_only_sees_the_redacted_message(build_stack: Callable[..
     snapshot = await run_to_end(stack, {"message": message})
 
     assert snapshot["status"] == "COMPLETED"
-    (request,) = stack.model.requests
+    (request,) = stack.model.of("extract")
     (block,) = request.untrusted
+    model_requests = [*stack.model.of("explain"), *stack.model.of("judge")]
+    assert len(model_requests) == 4
+    for request in model_requests:
+        sent = "".join(b.text for b in request.untrusted)
+        assert "ann.smith" not in sent
+        assert "I want $8,000" not in sent
     assert "ann.smith@example.com" not in block.text
     assert "[EMAIL]" in block.text
     assert "ann.smith" not in str(snapshot)

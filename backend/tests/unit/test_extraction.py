@@ -266,9 +266,3 @@ def test_the_schema_uses_only_plain_keywords() -> None:
         return found
 
     assert keywords(EXTRACTION_SCHEMA) <= allowed
-
-
-def test_the_prompt_has_a_system_and_an_instructions_section() -> None:
-    sections = extraction._sections("preamble\n## System\nA\nB\n## Instructions\nC\n")
-
-    assert sections == {"system": "A\nB", "instructions": "C"}

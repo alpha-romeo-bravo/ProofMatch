@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from proofmatch.adapters.db.tables import (
+    claims,
     exclusions,
     partner_calls,
     quotes,
@@ -211,6 +212,8 @@ async def _insert_records(
         changes["intent"] = intent_to_plain(records.intent)
     if records.partial_intent is not None:
         changes["partial_intent"] = records.partial_intent.to_plain()
+    if records.prompt_version is not None:
+        changes["prompt_version"] = records.prompt_version
     if records.exclusions:
         await connection.execute(
             insert(exclusions),
@@ -279,6 +282,28 @@ async def _insert_records(
                     "ranker_version": item.ranker_version,
                 }
                 for item in records.rankings
+            ],
+        )
+    if records.claims:
+        await connection.execute(
+            insert(claims),
+            [
+                {
+                    "id": item.claim_id,
+                    "run_id": run_id,
+                    "quote_id": item.quote_id,
+                    "ordinal": item.ordinal,
+                    "kind": item.kind,
+                    "text": item.text,
+                    "field_ref": item.field_ref,
+                    "chunk_id": item.chunk_id,
+                    "evidence_start": item.evidence_start,
+                    "evidence_end": item.evidence_end,
+                    "verdict": item.verdict,
+                    "block_reason": item.block_reason,
+                    "verifier_version": item.verifier_version,
+                }
+                for item in records.claims
             ],
         )
     return changes

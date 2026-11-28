@@ -15,6 +15,7 @@ from proofmatch.domain.claims import (
     OfferFacts,
     VerifiedClaim,
     fact_claims,
+    ranking_factors,
     template_rationale,
 )
 from proofmatch.domain.loan_math import LoanFigures, price_loan
@@ -313,3 +314,20 @@ def test_a_caller_may_pass_a_claim_id() -> None:
     fixed = UUID(int=99)
     assert template_rationale(QUOTE_ID, {}, claim_id=fixed).claim_id == fixed
     assert template_rationale(QUOTE_ID, {}).claim_id != fixed
+
+
+def test_ranking_factors_are_the_phrases_of_the_two_highest_components() -> None:
+    assert ranking_factors(comps(cost="0.9", affordability="0.4", certainty="1")) == [
+        "how well you match its published criteria",
+        "its overall cost",
+    ]
+    assert ranking_factors(comps(cost="0.2", sponsored="9")) == ["its overall cost"]
+    assert ranking_factors(comps(sponsored="9")) == []
+    assert ranking_factors({}) == []
+
+
+def test_the_template_rationale_is_built_from_the_ranking_factors() -> None:
+    components = comps(cost="0.9", affordability="0.4", term_fit="0.7", certainty="1")
+    assert template_rationale(QUOTE_ID, components).text == (
+        "Ranked here mainly on " + " and ".join(ranking_factors(components)) + "."
+    )

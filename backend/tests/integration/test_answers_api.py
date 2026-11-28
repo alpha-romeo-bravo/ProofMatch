@@ -91,7 +91,7 @@ async def test_one_answer_resumes_the_same_run_to_offers_without_the_model(
     stack: Stack = await build_stack()
     async with stack.client() as client:
         run_id = await waiting_run_in(stack, client, NO_STATE)
-        assert len(stack.model.requests) == 1
+        assert len(stack.model.of("extract")) == 1
 
         response = await post_answers(client, run_id, {"state": "tx"})
         assert response.status_code == 202
@@ -106,6 +106,8 @@ async def test_one_answer_resumes_the_same_run_to_offers_without_the_model(
         "PARSING",
         "QUOTING",
         "RANKING",
+        "EXPLAINING",
+        "VERIFYING",
     ]
     first, second = events_of(snapshot, "intent.parsed")
     assert [c["field"] for c in first["fields"]] == [
@@ -124,10 +126,12 @@ async def test_one_answer_resumes_the_same_run_to_offers_without_the_model(
         "state": "TX",
     }
     assert len(events_of(snapshot, "offers.ranked")[0]["offers"]) == 3
-    assert len(stack.model.requests) == 1
+    assert len(stack.model.of("extract")) == 1
     assert await scalar(stack.engine, "SELECT intent->>'state' FROM runs") == "TX"
     assert await scalar(stack.engine, "SELECT count(*) FROM runs") == 1
-    assert await scalar(stack.engine, "SELECT count(*) FROM llm_calls") == 1
+    assert (
+        await scalar(stack.engine, "SELECT count(*) FROM llm_calls WHERE purpose = 'extract'") == 1
+    )
 
 
 async def test_an_answer_given_the_moment_input_is_requested_is_not_lost(
@@ -285,7 +289,7 @@ async def test_with_the_model_off_all_six_are_asked_and_the_reason_survives_to_t
     assert events_of(snapshot, "run.completed")[0]["degraded_reasons"] == ["model_unavailable"]
     assert await scalar(stack.engine, "SELECT degraded_reasons FROM runs") == ["model_unavailable"]
     assert len(events_of(snapshot, "offers.ranked")[0]["offers"]) == 3
-    assert len(stack.model.requests) == 1  # the one attempt that found the model unavailable
+    assert len(stack.model.of("extract")) == 1  # the one attempt that found the model unavailable
 
 
 async def test_a_partial_answer_asks_again_for_what_is_still_missing(
@@ -340,7 +344,7 @@ async def test_an_edit_after_offers_starts_a_child_run_without_the_model(
         parent_snapshot = await snapshot_when(client, parent, TERMINAL)
         assert parent_snapshot["status"] == "COMPLETED"
         assert parent_snapshot["parent_run_id"] is None
-        assert len(stack.model.requests) == 1
+        assert len(stack.model.of("extract")) == 1
 
         response = await post_answers(client, parent, {"amount": 500_000, "state": "ca"})
         child = response.json()["run_id"]
@@ -358,7 +362,7 @@ async def test_an_edit_after_offers_starts_a_child_run_without_the_model(
     assert (chips["amount"], chips["state"]) == ("$5,000", "CA")
     assert events_of(child_snapshot, "offers.ranked")
     assert parent_after == parent_snapshot
-    assert len(stack.model.requests) == 1
+    assert len(stack.model.of("extract")) == 1
     assert (
         await scalar(
             stack.engine,

@@ -22,13 +22,19 @@ from pydantic import (
     WithJsonSchema,
 )
 
+from proofmatch.domain.claims import VerifiedClaim
 from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.run_state import RunStatus
+from proofmatch.domain.verifier import BlockReason
 
 __all__ = [
     "SCHEMA_VERSION",
     "Cents",
+    "ClaimBlockedData",
+    "ClaimBlockedEvent",
     "DecimalStr",
+    "ExplanationVerifiedData",
+    "ExplanationVerifiedEvent",
     "InputChoice",
     "InputQuestion",
     "InputRequestedData",
@@ -58,6 +64,8 @@ __all__ = [
     "RunFailedEvent",
     "RunStatusData",
     "RunStatusEvent",
+    "VerifiedClaimOut",
+    "verified_claim_out",
 ]
 
 #: Version of the payload shapes below, stored with every persisted event.
@@ -216,6 +224,42 @@ class RedactionAppliedData(_Model):
     types: list[RedactionCount]
 
 
+class VerifiedClaimOut(_Model):
+    """A claim a person may be shown. The evidence offsets are served by the evidence call."""
+
+    claim_id: str
+    kind: Literal["fact", "term", "rationale"]
+    text: str
+    field_ref: str | None = None
+    chunk_id: str | None = None
+
+
+def verified_claim_out(claim: VerifiedClaim) -> VerifiedClaimOut:
+    """The client's view of a verified claim. Only a verified claim can be turned into one."""
+    return VerifiedClaimOut(
+        claim_id=str(claim.claim_id),
+        kind=claim.kind,
+        text=claim.text,
+        field_ref=claim.field_ref,
+        chunk_id=None if claim.chunk_id is None else str(claim.chunk_id),
+    )
+
+
+class ExplanationVerifiedData(_Model):
+    """Everything shown about one offer: its facts, its verified term claims and a rationale."""
+
+    quote_id: str
+    claims: list[VerifiedClaimOut]
+
+
+class ClaimBlockedData(_Model):
+    """A drafted claim that was not shown. It says which and why, never what it said."""
+
+    quote_id: str
+    kind: Literal["term", "rationale"]
+    reason: BlockReason
+
+
 class _Envelope(_Model):
     seq: Annotated[int, Field(strict=True, ge=1)]
     run_id: UUID
@@ -262,6 +306,16 @@ class OffersRankedEvent(_Envelope):
     data: OffersRankedData
 
 
+class ExplanationVerifiedEvent(_Envelope):
+    type: Literal["explanation.verified"]
+    data: ExplanationVerifiedData
+
+
+class ClaimBlockedEvent(_Envelope):
+    type: Literal["claim.blocked"]
+    data: ClaimBlockedData
+
+
 class RunCompletedEvent(_Envelope):
     type: Literal["run.completed"]
     data: RunCompletedData
@@ -281,6 +335,8 @@ RunEvent = Annotated[
     | PartnerRespondedEvent
     | PartnerFailedEvent
     | OffersRankedEvent
+    | ExplanationVerifiedEvent
+    | ClaimBlockedEvent
     | RunCompletedEvent
     | RunFailedEvent,
     Field(discriminator="type"),

@@ -21,6 +21,7 @@ __all__ = [
     "OfferFacts",
     "VerifiedClaim",
     "fact_claims",
+    "ranking_factors",
     "template_rationale",
 ]
 
@@ -191,15 +192,21 @@ _COMPONENT_PHRASES: Final = {
 _COMPONENT_ORDER: Final = tuple(_COMPONENT_PHRASES)
 
 
+def ranking_factors(components: Mapping[str, Decimal]) -> list[str]:
+    """The phrases for the two largest ranker components, largest first, without numbers."""
+    known = [name for name in _COMPONENT_ORDER if name in components]
+    # ``sorted`` is stable, so equal components keep the fixed order.
+    top = sorted(known, key=lambda name: components[name], reverse=True)[:2]
+    return [_COMPONENT_PHRASES[name] for name in top]
+
+
 def template_rationale(
     quote_id: UUID, components: Mapping[str, Decimal], *, claim_id: UUID | None = None
 ) -> VerifiedClaim:
     """A fixed-wording reason built from the two largest ranker components, with no numbers."""
-    known = [name for name in _COMPONENT_ORDER if name in components]
-    # ``sorted`` is stable, so equal components keep the fixed order.
-    top = sorted(known, key=lambda name: components[name], reverse=True)[:2]
-    if top:
-        text = "Ranked here mainly on " + " and ".join(_COMPONENT_PHRASES[n] for n in top) + "."
+    factors = ranking_factors(components)
+    if factors:
+        text = "Ranked here mainly on " + " and ".join(factors) + "."
     else:
         text = "Ranked here on its overall cost and terms."
     return _issue(

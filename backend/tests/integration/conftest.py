@@ -21,20 +21,25 @@ from partner_sim.app import create_app as create_simulator
 from partner_sim.faults import Fault
 from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
+from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import create_engine
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
+from proofmatch.adapters.embeddings.fake_embedder import FakeEmbedder
 from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
 from proofmatch.adapters.llm import build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.api.app import create_app
+from proofmatch.application.explaining import Explainer
 from proofmatch.application.extraction import Extractor
 from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
+from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
 from proofmatch.config.settings import Settings
+from proofmatch.seed.chunks import ingest_chunks
 from proofmatch.seed.generator import generate_catalog
 from proofmatch.seed.loader import load_catalog
 from tests.integration.flow import SpyProvider, Stack
@@ -123,7 +128,9 @@ async def build_stack(
 
     ``db_session`` empties every table after the test.
     """
-    await load_catalog(migrated_engine, generate_catalog())
+    catalog = generate_catalog()
+    await load_catalog(migrated_engine, catalog)
+    await ingest_chunks(migrated_engine, catalog, FakeEmbedder())
     built: list[Stack] = []
 
     async def build(
@@ -167,6 +174,12 @@ async def build_stack(
                 catalog=SqlCatalogRepository(migrated_engine),
                 gateway=gateway,
                 partner_deadline_s=settings.partner_deadline_s,
+                explainer=Explainer(
+                    llm,
+                    Retriever(SqlChunkSearch(migrated_engine), FakeEmbedder()),
+                    model="fake",
+                    judge_model="fake",
+                ),
             ),
             instance_id=settings.instance_id,
         )

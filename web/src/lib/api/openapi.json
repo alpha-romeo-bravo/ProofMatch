@@ -145,6 +145,21 @@
         "title": "AnswersRequest",
         "type": "object"
       },
+      "BlockReason": {
+        "description": "Why a draft was not released.",
+        "enum": [
+          "bad_reference",
+          "not_grounded",
+          "number_not_in_quote",
+          "banned_phrase",
+          "rationale_policy",
+          "judge_unsupported",
+          "judge_contradicted",
+          "judge_unavailable"
+        ],
+        "title": "BlockReason",
+        "type": "string"
+      },
       "CancelRunResponse": {
         "properties": {
           "run_id": {
@@ -157,6 +172,71 @@
           "run_id"
         ],
         "title": "CancelRunResponse",
+        "type": "object"
+      },
+      "ClaimBlockedData": {
+        "additionalProperties": false,
+        "description": "A drafted claim that was not shown. It says which and why, never what it said.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "term",
+              "rationale"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quote_id": {
+            "title": "Quote Id",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/BlockReason"
+          }
+        },
+        "required": [
+          "quote_id",
+          "kind",
+          "reason"
+        ],
+        "title": "ClaimBlockedData",
+        "type": "object"
+      },
+      "ClaimBlockedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ClaimBlockedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "claim.blocked",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "ClaimBlockedEvent",
         "type": "object"
       },
       "CreateRunRequest": {
@@ -223,6 +303,66 @@
         ],
         "title": "Employment",
         "type": "string"
+      },
+      "ExplanationVerifiedData": {
+        "additionalProperties": false,
+        "description": "Everything shown about one offer: its facts, its verified term claims and a rationale.",
+        "properties": {
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedClaimOut"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "quote_id": {
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "claims"
+        ],
+        "title": "ExplanationVerifiedData",
+        "type": "object"
+      },
+      "ExplanationVerifiedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ExplanationVerifiedData"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "const": "explanation.verified",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "at",
+          "type",
+          "data"
+        ],
+        "title": "ExplanationVerifiedEvent",
+        "type": "object"
       },
       "FieldProblem": {
         "description": "Where a request value was refused and why, never the value itself.",
@@ -1216,6 +1356,8 @@
       "RunEvent": {
         "discriminator": {
           "mapping": {
+            "claim.blocked": "#/components/schemas/ClaimBlockedEvent",
+            "explanation.verified": "#/components/schemas/ExplanationVerifiedEvent",
             "input.requested": "#/components/schemas/InputRequestedEvent",
             "intent.parsed": "#/components/schemas/IntentParsedEvent",
             "offers.ranked": "#/components/schemas/OffersRankedEvent",
@@ -1253,6 +1395,12 @@
           },
           {
             "$ref": "#/components/schemas/OffersRankedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ExplanationVerifiedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ClaimBlockedEvent"
           },
           {
             "$ref": "#/components/schemas/RunCompletedEvent"
@@ -1331,6 +1479,8 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "claim.blocked": "#/components/schemas/ClaimBlockedEvent",
+                  "explanation.verified": "#/components/schemas/ExplanationVerifiedEvent",
                   "input.requested": "#/components/schemas/InputRequestedEvent",
                   "intent.parsed": "#/components/schemas/IntentParsedEvent",
                   "offers.ranked": "#/components/schemas/OffersRankedEvent",
@@ -1368,6 +1518,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/OffersRankedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/ExplanationVerifiedEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/ClaimBlockedEvent"
                 },
                 {
                   "$ref": "#/components/schemas/RunCompletedEvent"
@@ -1515,6 +1671,58 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerifiedClaimOut": {
+        "additionalProperties": false,
+        "description": "A claim a person may be shown. The evidence offsets are served by the evidence call.",
+        "properties": {
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Id"
+          },
+          "claim_id": {
+            "title": "Claim Id",
+            "type": "string"
+          },
+          "field_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Ref"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "term",
+              "rationale"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claim_id",
+          "kind",
+          "text"
+        ],
+        "title": "VerifiedClaimOut",
         "type": "object"
       }
     }

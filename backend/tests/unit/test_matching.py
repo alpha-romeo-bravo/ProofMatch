@@ -9,17 +9,25 @@ from typing import Any
 
 import pytest
 
+from proofmatch.adapters.llm.fake import FakeFault, FakeLLMProvider
+from proofmatch.adapters.llm.fake_explain import explain_responder, judge_responder
+from proofmatch.application.explaining import PROMPT_VERSION, Explainer
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import (
+    ChunkHit,
     IntentResolution,
+    LLMPurpose,
     NewEvent,
     PartnerFailed,
     PartnerInfo,
     PartnerQuoted,
     PartnerResult,
     PartnerTerms,
+    StructuredRequest,
+    StructuredResult,
 )
+from proofmatch.application.retrieval import RetrievalResult
 from proofmatch.domain.catalog import ProductRules
 from proofmatch.domain.eligibility import quote_term
 from proofmatch.domain.intent import CreditBand, Employment, Intent, Purpose, intent_to_plain
@@ -115,6 +123,60 @@ class FakeCatalog:
         return "0123456789ab"
 
 
+PASSAGES = (
+    "A late fee applies to a payment more than ten days late. Details are in the fees document.",
+    "The loan can be repaid early at any time. There is no charge for doing so.",
+)
+
+
+class FakePassages:
+    """Two passages for every product version."""
+
+    async def for_offer(self, product_version_id: uuid.UUID) -> RetrievalResult:
+        hits = [
+            ChunkHit(
+                chunk_id=uuid.uuid5(product_version_id, f"chunk:{index}"),
+                product_version_id=product_version_id,
+                document_title="Document",
+                heading="",
+                content=text,
+                score=Decimal(0),
+            )
+            for index, text in enumerate(PASSAGES, start=1)
+        ]
+        return RetrievalResult(hits=hits, degraded=None)
+
+
+class RecordingModel:
+    """The fake responders, with optional faults and replaced answers; keeps every request."""
+
+    def __init__(
+        self,
+        faults: dict[LLMPurpose, FakeFault] | None = None,
+        judge: Callable[[StructuredRequest], Mapping[str, Any]] = judge_responder,
+    ) -> None:
+        self.requests: list[StructuredRequest] = []
+        self._inner = FakeLLMProvider({"explain": explain_responder, "judge": judge}, faults or {})
+
+    async def generate(self, request: StructuredRequest) -> StructuredResult:
+        self.requests.append(request)
+        return await self._inner.generate(request)
+
+    def count(self, purpose: str) -> int:
+        return sum(1 for r in self.requests if r.purpose == purpose)
+
+
+def unsupported(request: StructuredRequest) -> Mapping[str, Any]:
+    """A judge that finds every claim unsupported."""
+    return {
+        "verdicts": [
+            {"claim": b.label.split()[1], "verdict": "unsupported", "conflicting_passage": None}
+            for b in request.untrusted
+            if b.label.startswith("claim")
+        ]
+    }
+
+
 class FixedIntents:
     def __init__(self, resolution: IntentResolution) -> None:
         self._resolution = resolution
@@ -179,8 +241,10 @@ class Harness:
         intent: Intent = INTENT,
         resolution: IntentResolution | None = None,
         gateway: FakeGateway | None = None,
+        model: RecordingModel | None = None,
     ) -> None:
         self.clock = ManualClock()
+        self.model = model or RecordingModel()
         self.repository = InMemoryRunRepository(self.clock)
         self.gateway = gateway or FakeGateway()
         pipeline = MatchingPipeline(
@@ -188,6 +252,9 @@ class Harness:
             catalog=FakeCatalog(products if products is not None else catalog_products()),
             gateway=self.gateway,
             partner_deadline_s=DEADLINE_S,
+            explainer=Explainer(
+                self.model, FakePassages(), model="draft-model", judge_model="judge-model"
+            ),
         )
         self.orchestrator = RunOrchestrator(
             repository=self.repository,
@@ -219,9 +286,18 @@ async def test_happy_path_event_order_and_persisted_records() -> None:
         "partners.contacted",
     ]
     assert sorted(types[5:8]) == ["partner.responded"] * 3
-    assert types[8:] == ["run.status", "offers.ranked", "run.completed"]
+    assert types[8:] == [
+        "run.status",
+        "offers.ranked",
+        "run.status",
+        "run.status",
+        "explanation.verified",
+        "explanation.verified",
+        "explanation.verified",
+        "run.completed",
+    ]
     statuses = [e.data["status"] for e in events if e.type == "run.status"]
-    assert statuses == ["RECEIVED", "PARSING", "QUOTING", "RANKING"]
+    assert statuses == ["RECEIVED", "PARSING", "QUOTING", "RANKING", "EXPLAINING", "VERIFYING"]
     assert harness.repository.status_of(run_id) is RunStatus.COMPLETED
     assert harness.repository.degraded_reasons_of(run_id) == ()
     assert harness.data_of(run_id, "run.completed") == [
@@ -684,7 +760,16 @@ async def test_a_resumed_run_continues_from_parsing_without_parsing_twice() -> N
     statuses = [
         e.data["status"] for e in harness.repository.events_of(run_id) if e.type == "run.status"
     ]
-    assert statuses == ["RECEIVED", "PARSING", "NEEDS_INPUT", "PARSING", "QUOTING", "RANKING"]
+    assert statuses == [
+        "RECEIVED",
+        "PARSING",
+        "NEEDS_INPUT",
+        "PARSING",
+        "QUOTING",
+        "RANKING",
+        "EXPLAINING",
+        "VERIFYING",
+    ]
     assert harness.repository.records_of(run_id)[0].intent == INTENT
     assert len(harness.data_of(run_id, "offers.ranked")[0]["offers"]) == 3
 
@@ -749,3 +834,165 @@ async def test_a_run_with_no_match_keeps_the_earlier_reasons_too() -> None:
     completed = harness.data_of(run_id, "run.completed")[0]
     assert completed["degraded_reasons"] == ["model_unavailable"]
     assert "no_match" in completed
+
+
+# -- explanation ----------------------------------------------------------------------------
+
+
+async def test_the_top_offers_are_explained_in_rank_order_with_their_claims_stored() -> None:
+    harness = Harness()
+    run_id = await harness.run()
+
+    offers = harness.data_of(run_id, "offers.ranked")[0]["offers"]
+    explained = harness.data_of(run_id, "explanation.verified")
+    assert [e["quote_id"] for e in explained] == [o["quote_id"] for o in offers]
+    for event in explained:
+        kinds = [c["kind"] for c in event["claims"]]
+        assert kinds == ["fact"] * 8 + ["term", "term", "rationale"]
+    assert harness.data_of(run_id, "claim.blocked") == []
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED
+
+    records = harness.repository.records_of(run_id)
+    stored = [c for record in records for c in record.claims]
+    shown = [c["claim_id"] for e in explained for c in e["claims"]]
+    assert [str(c.claim_id) for c in stored if c.verdict == "verified"] == shown
+    assert {c.verifier_version for c in stored} == {"verifier.v1"}
+    assert [r.prompt_version for r in records if r.prompt_version] == [PROMPT_VERSION]
+    assert PROMPT_VERSION == "extract.v1+explain.v1+judge.v1"
+
+
+async def test_the_rows_and_events_of_an_explanation_arrive_in_one_step() -> None:
+    harness = Harness()
+    run_id = await harness.run()
+
+    events = harness.repository.events_of(run_id)
+    first_explained = next(i for i, e in enumerate(events) if e.type == "explanation.verified")
+    assert [e.type for e in events[first_explained:]] == [
+        "explanation.verified",
+        "explanation.verified",
+        "explanation.verified",
+        "run.completed",
+    ]
+    claim_records = [r for r in harness.repository.records_of(run_id) if r.claims]
+    assert len(claim_records) == 1
+
+
+async def test_only_the_top_offers_are_sent_to_be_explained() -> None:
+    harness = Harness()
+    await harness.run()
+
+    (request,) = [r for r in harness.model.requests if r.purpose == "explain"]
+    offer_labels = [b.label for b in request.untrusted if " passage " not in b.label]
+    assert offer_labels == ["offer o1", "offer o2", "offer o3"]
+    assert harness.model.count("judge") == 3
+
+
+async def test_no_request_to_the_model_names_a_partner_or_carries_an_identifier() -> None:
+    harness = Harness()
+    run_id = await harness.run()
+
+    quotes = [q for r in harness.repository.records_of(run_id) for q in r.quotes]
+    secrets = [str(q.quote_id) for q in quotes] + [str(q.product_version_id) for q in quotes]
+    for request in harness.model.requests:
+        sent = "\n".join(
+            [request.system, request.instructions, *(b.label + b.text for b in request.untrusted)]
+        ).lower()
+        assert all(secret not in sent for secret in secrets)
+        for word in ("alpha", "beta", "gamma", "lending", "sponsor"):
+            assert word not in sent
+
+
+async def test_a_failed_draft_skips_verifying_and_completes_degraded_with_templates() -> None:
+    harness = Harness(model=RecordingModel({"explain": "unavailable"}))
+    run_id = await harness.run()
+
+    statuses = [
+        e.data["status"] for e in harness.repository.events_of(run_id) if e.type == "run.status"
+    ]
+    assert statuses == ["RECEIVED", "PARSING", "QUOTING", "RANKING", "EXPLAINING"]
+    explained = harness.data_of(run_id, "explanation.verified")
+    assert len(explained) == 3
+    for event in explained:
+        assert [c["kind"] for c in event["claims"]] == ["fact"] * 8 + ["rationale"]
+        assert event["claims"][-1]["field_ref"] == "ranking.components"
+    assert harness.model.count("judge") == 0
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED_DEGRADED
+    assert harness.repository.degraded_reasons_of(run_id) == ("model_unavailable",)
+    assert harness.data_of(run_id, "run.completed") == [
+        {"status": "COMPLETED_DEGRADED", "degraded_reasons": ["model_unavailable"]}
+    ]
+
+
+async def test_a_judge_that_fails_leaves_the_facts_and_degrades_the_run() -> None:
+    harness = Harness(model=RecordingModel({"judge": "unavailable"}))
+    run_id = await harness.run()
+
+    for event in harness.data_of(run_id, "explanation.verified"):
+        assert [c["kind"] for c in event["claims"]] == ["fact"] * 8 + ["rationale"]
+    blocked = harness.data_of(run_id, "claim.blocked")
+    assert len(blocked) == 9
+    assert {b["reason"] for b in blocked} == {"judge_unavailable"}
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED_DEGRADED
+    assert harness.data_of(run_id, "run.completed")[0]["degraded_reasons"] == ["judge_unavailable"]
+
+
+async def test_a_blocked_claim_is_announced_without_its_text_and_the_run_completes() -> None:
+    harness = Harness(model=RecordingModel(judge=unsupported))
+    run_id = await harness.run()
+
+    blocked = harness.data_of(run_id, "claim.blocked")
+    assert len(blocked) == 6
+    for item in blocked:
+        assert set(item) == {"quote_id", "kind", "reason"}
+        assert (item["kind"], item["reason"]) == ("term", "judge_unsupported")
+    shown_text = " ".join(
+        c["text"] for e in harness.data_of(run_id, "explanation.verified") for c in e["claims"]
+    )
+    for passage in PASSAGES:
+        assert passage.split(". ")[0] not in shown_text
+    assert harness.repository.status_of(run_id) is RunStatus.COMPLETED
+    rows = [c for r in harness.repository.records_of(run_id) for c in r.claims]
+    assert [c.verdict for c in rows].count("blocked") == 6
+    assert all(c.text is None for c in rows if c.verdict == "blocked")
+    types = [e.type for e in harness.repository.events_of(run_id)]
+    assert types[-1] == "run.completed"
+    assert types[-7:-1] == ["claim.blocked"] * 6
+
+
+async def test_the_degraded_reasons_of_the_run_come_before_the_explainers() -> None:
+    harness = Harness(
+        gateway=FakeGateway({"beta": failing("timeout")}),
+        model=RecordingModel({"judge": "unavailable"}),
+    )
+    run_id = await harness.run()
+
+    assert harness.repository.degraded_reasons_of(run_id) == (
+        "partner_unavailable",
+        "judge_unavailable",
+    )
+    assert harness.data_of(run_id, "run.completed")[0]["degraded_reasons"] == [
+        "partner_unavailable",
+        "judge_unavailable",
+    ]
+
+
+async def test_a_run_with_no_offers_is_never_explained() -> None:
+    harness = Harness(intent=replace(INTENT, state="AK"))
+    run_id = await harness.run()
+
+    assert harness.model.requests == []
+    statuses = [
+        e.data["status"] for e in harness.repository.events_of(run_id) if e.type == "run.status"
+    ]
+    assert statuses == ["RECEIVED", "PARSING", "QUOTING"]
+    assert not [r for r in harness.repository.records_of(run_id) if r.prompt_version]
+
+
+async def test_the_explanation_log_has_counts_and_no_text(log_capture: LogCapture) -> None:
+    harness = Harness()
+    await harness.run()
+
+    (done,) = [r for r in log_capture.records if r.get("event") == "explanation.done"]
+    assert done["offers"] == 3
+    assert done["judge_calls"] == 3
+    assert PASSAGES[0] not in log_capture.text

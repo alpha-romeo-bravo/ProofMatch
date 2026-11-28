@@ -9,6 +9,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from proofmatch.application.events import (
     SCHEMA_VERSION,
+    ClaimBlockedData,
+    ClaimBlockedEvent,
+    ExplanationVerifiedData,
+    ExplanationVerifiedEvent,
     InputChoice,
     InputQuestion,
     InputRequestedData,
@@ -37,11 +41,16 @@ from proofmatch.application.events import (
     RunFailedEvent,
     RunStatusData,
     RunStatusEvent,
+    VerifiedClaimOut,
+    verified_claim_out,
 )
 from proofmatch.application.ports import NewEvent
 from proofmatch.application.runs import normalise_event
+from proofmatch.domain.claims import OfferFacts, fact_claims
+from proofmatch.domain.loan_math import price_loan
 from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.run_state import RunStatus
+from proofmatch.domain.verifier import BlockReason
 
 RUN_ID = uuid.UUID("0190f3a2-7b1c-7a55-8f3e-2d4c5b6a7e88")
 AT = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
@@ -137,6 +146,32 @@ ALL_EVENTS: list[Any] = [
                 RedactionCount(type=RedactionType.PHONE, count=2),
             ]
         ),
+    ),
+    ExplanationVerifiedEvent(
+        **_envelope(10),
+        type="explanation.verified",
+        data=ExplanationVerifiedData(
+            quote_id="q_1",
+            claims=[
+                VerifiedClaimOut(
+                    claim_id="c_1",
+                    kind="fact",
+                    text="The APR is 15.61%.",
+                    field_ref="quote.apr",
+                ),
+                VerifiedClaimOut(
+                    claim_id="c_2",
+                    kind="term",
+                    text="A late fee applies after ten days.",
+                    chunk_id="k_1",
+                ),
+            ],
+        ),
+    ),
+    ClaimBlockedEvent(
+        **_envelope(11),
+        type="claim.blocked",
+        data=ClaimBlockedData(quote_id="q_1", kind="term", reason=BlockReason.NOT_GROUNDED),
     ),
 ]
 
@@ -367,3 +402,66 @@ def test_redaction_applied_carries_types_and_counts_only() -> None:
 def test_redaction_applied_rejects_other_shapes(data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         normalise_event(RUN_ID, 2, AT, NewEvent(type="redaction.applied", data=data))
+
+
+def _quote_facts() -> OfferFacts:
+    figures = price_loan(800_000, Decimal("12"), Decimal("0"), 36)
+    return OfferFacts(
+        quote_id=uuid.UUID(int=5), figures=figures, prepayment_penalty=False, late_fee_cents=2500
+    )
+
+
+def test_a_verified_claim_is_shown_without_its_offsets() -> None:
+    fact = fact_claims(_quote_facts())[0]
+
+    out = verified_claim_out(fact)
+
+    assert out == VerifiedClaimOut(
+        claim_id=str(fact.claim_id), kind="fact", text=fact.text, field_ref="quote.apr"
+    )
+    assert set(out.model_dump(mode="json", exclude_none=True)) == {
+        "claim_id",
+        "kind",
+        "text",
+        "field_ref",
+    }
+
+
+def test_a_blocked_claim_event_has_no_room_for_text() -> None:
+    with pytest.raises(ValidationError):
+        ClaimBlockedData.model_validate(
+            {"quote_id": "q_1", "kind": "term", "reason": "not_grounded", "text": "leak"}
+        )
+    with pytest.raises(ValidationError):
+        ClaimBlockedData.model_validate({"quote_id": "q_1", "kind": "fact", "reason": "x"})
+    assert set(ClaimBlockedData.model_fields) == {"quote_id", "kind", "reason"}
+
+
+def test_the_new_events_are_checked_when_they_are_appended() -> None:
+    claims = [
+        verified_claim_out(c).model_dump(mode="json", exclude_none=True)
+        for c in fact_claims(_quote_facts())
+    ]
+    stored = normalise_event(
+        RUN_ID,
+        3,
+        AT,
+        NewEvent("explanation.verified", {"quote_id": "q_1", "claims": claims}),
+    )
+    assert stored.data["claims"][0]["field_ref"] == "quote.apr"
+    blocked = normalise_event(
+        RUN_ID,
+        4,
+        AT,
+        NewEvent(
+            "claim.blocked", {"quote_id": "q_1", "kind": "rationale", "reason": "rationale_policy"}
+        ),
+    )
+    assert blocked.data == {"quote_id": "q_1", "kind": "rationale", "reason": "rationale_policy"}
+    with pytest.raises(ValidationError):
+        normalise_event(
+            RUN_ID,
+            5,
+            AT,
+            NewEvent("claim.blocked", {"quote_id": "q_1", "kind": "term", "reason": "because"}),
+        )

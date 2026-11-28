@@ -2,6 +2,7 @@
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -12,6 +13,7 @@ from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.application.events import SCHEMA_VERSION
 from proofmatch.application.ports import (
+    ClaimRecord,
     ExclusionRecord,
     NewEvent,
     PartnerCallRecord,
@@ -216,3 +218,249 @@ async def test_a_failing_record_rolls_back_the_events_and_the_status(
             await connection.execute(text("SELECT status FROM runs WHERE id = :id"), {"id": run_id})
         ).scalar_one()
     assert status == "PARSING"
+
+
+VERIFIER_VERSION = "verifier.v1"
+
+
+async def _run_with_quote(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A run in ``EXPLAINING`` with one quote; returns the run and the quote."""
+    catalog = SqlCatalogRepository(migrated_engine)
+    product = (await catalog.current_products())[0]
+    partner = next(p for p in await catalog.partners() if p.key == product.partner_key)
+    run_id = await _new_run(repository)
+    quote_id = uuid.uuid4()
+    await repository.apply(
+        run_id, RunStatus.RECEIVED, RunStatus.PARSING, [_status(RunStatus.PARSING)]
+    )
+    await repository.apply(
+        run_id, RunStatus.PARSING, RunStatus.QUOTING, [_status(RunStatus.QUOTING)]
+    )
+    await repository.apply(
+        run_id,
+        RunStatus.QUOTING,
+        RunStatus.RANKING,
+        [_status(RunStatus.RANKING)],
+        records=RunRecords(
+            quotes=[
+                QuoteRecord(
+                    quote_id=quote_id,
+                    partner_id=partner.partner_id,
+                    product_version_id=product.product_version_id,
+                    figures=price_loan(800_000, Decimal("12"), Decimal("3"), 36),
+                    prepayment_penalty=False,
+                    late_fee_cents=2500,
+                    match_status="likely",
+                    sponsored=False,
+                    raw={},
+                )
+            ]
+        ),
+    )
+    await repository.apply(
+        run_id,
+        RunStatus.RANKING,
+        RunStatus.EXPLAINING,
+        [_status(RunStatus.EXPLAINING)],
+        records=RunRecords(prompt_version="extract.v1+explain.v1+judge.v1"),
+    )
+    return run_id, quote_id
+
+
+def _verified(quote_id: uuid.UUID, ordinal: int, **overrides: Any) -> ClaimRecord:
+    values: dict[str, Any] = {
+        "claim_id": uuid.uuid4(),
+        "quote_id": quote_id,
+        "ordinal": ordinal,
+        "kind": "fact",
+        "verdict": "verified",
+        "text": "The APR is 15.61%.",
+        "field_ref": "quote.apr",
+        "chunk_id": None,
+        "evidence_start": None,
+        "evidence_end": None,
+        "block_reason": None,
+        "verifier_version": VERIFIER_VERSION,
+    }
+    values.update(overrides)
+    return ClaimRecord(**values)
+
+
+def _blocked(quote_id: uuid.UUID, ordinal: int, **overrides: Any) -> ClaimRecord:
+    values: dict[str, Any] = {
+        "kind": "term",
+        "verdict": "blocked",
+        "text": None,
+        "field_ref": None,
+        "block_reason": "not_grounded",
+    }
+    values.update(overrides)
+    return _verified(quote_id, ordinal, **values)
+
+
+async def test_claims_and_the_prompt_version_are_written_with_their_events(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine
+) -> None:
+    run_id, quote_id = await _run_with_quote(repository, migrated_engine)
+    fact = _verified(quote_id, 0)
+    blocked = _blocked(quote_id, 1)
+    blocked_event = NewEvent(
+        "claim.blocked", {"quote_id": str(quote_id), "kind": "term", "reason": "not_grounded"}
+    )
+    await repository.apply(
+        run_id,
+        RunStatus.EXPLAINING,
+        RunStatus.COMPLETED_DEGRADED,
+        [blocked_event],
+        degraded_reasons=["judge_unavailable"],
+        records=RunRecords(claims=[fact, blocked]),
+    )
+    async with migrated_engine.connect() as connection:
+        rows = (await connection.execute(text("SELECT * FROM claims ORDER BY ordinal"))).all()
+        prompt_version = (
+            await connection.execute(
+                text("SELECT prompt_version FROM runs WHERE id = :id"), {"id": run_id}
+            )
+        ).scalar_one()
+    assert prompt_version == "extract.v1+explain.v1+judge.v1"
+    assert [(r.id, r.run_id, r.quote_id, r.ordinal) for r in rows] == [
+        (fact.claim_id, run_id, quote_id, 0),
+        (blocked.claim_id, run_id, quote_id, 1),
+    ]
+    assert (rows[0].kind, rows[0].verdict, rows[0].text, rows[0].field_ref) == (
+        "fact",
+        "verified",
+        "The APR is 15.61%.",
+        "quote.apr",
+    )
+    assert rows[0].verifier_version == VERIFIER_VERSION
+    assert rows[0].block_reason is None
+    assert (rows[1].kind, rows[1].verdict, rows[1].text, rows[1].block_reason) == (
+        "term",
+        "blocked",
+        None,
+        "not_grounded",
+    )
+    assert rows[1].created_at is not None
+    assert [e.type for e in await repository.events_after(run_id, 0)][-1] == "claim.blocked"
+
+
+async def test_a_term_claim_keeps_its_evidence_span(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine
+) -> None:
+    run_id, quote_id = await _run_with_quote(repository, migrated_engine)
+    async with migrated_engine.begin() as connection:
+        document_id = (
+            await connection.execute(text("SELECT id FROM product_documents LIMIT 1"))
+        ).scalar_one()
+        version_id = (
+            await connection.execute(text("SELECT id FROM product_versions LIMIT 1"))
+        ).scalar_one()
+        chunk_id = uuid.uuid4()
+        await connection.execute(
+            text(
+                "INSERT INTO document_chunks (id, document_id, product_version_id, ordinal, "
+                "content, char_start, char_end, content_hash, embedding, embedding_model) "
+                "VALUES (:id, :document, :version, 0, 'Late fees apply.', 0, 16, 'h', "
+                "array_fill(0.0::real, ARRAY[384])::vector, 'm')"
+            ),
+            {"id": chunk_id, "document": document_id, "version": version_id},
+        )
+    term = _verified(
+        quote_id,
+        0,
+        kind="term",
+        text="Late fees apply.",
+        field_ref=None,
+        chunk_id=chunk_id,
+        evidence_start=0,
+        evidence_end=16,
+    )
+    await repository.append_events(
+        run_id,
+        RunStatus.EXPLAINING,
+        [_status(RunStatus.EXPLAINING)],
+        records=RunRecords(claims=[term]),
+    )
+    async with migrated_engine.connect() as connection:
+        row = (await connection.execute(text("SELECT * FROM claims"))).one()
+    assert (row.chunk_id, row.evidence_start, row.evidence_end) == (chunk_id, 0, 16)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"text": None},
+        {"block_reason": "not_grounded"},
+        {"kind": "summary"},
+        {"verdict": "maybe"},
+    ],
+    ids=["no_text", "reason_on_verified", "unknown_kind", "unknown_verdict"],
+)
+async def test_the_claims_table_refuses_inconsistent_rows(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine, bad: dict[str, Any]
+) -> None:
+    run_id, quote_id = await _run_with_quote(repository, migrated_engine)
+    with pytest.raises(IntegrityError):
+        await repository.append_events(
+            run_id,
+            RunStatus.EXPLAINING,
+            [_status(RunStatus.EXPLAINING)],
+            records=RunRecords(claims=[_verified(quote_id, 0, **bad)]),
+        )
+    assert await _count(migrated_engine, "claims") == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"text": "a statement that must never be stored"},
+        {"block_reason": None},
+        {"block_reason": "because"},
+    ],
+    ids=["text_on_blocked", "no_reason", "unknown_reason"],
+)
+async def test_a_blocked_claim_cannot_store_text_or_lack_a_reason(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine, bad: dict[str, Any]
+) -> None:
+    run_id, quote_id = await _run_with_quote(repository, migrated_engine)
+    with pytest.raises(IntegrityError):
+        await repository.append_events(
+            run_id,
+            RunStatus.EXPLAINING,
+            [_status(RunStatus.EXPLAINING)],
+            records=RunRecords(claims=[_blocked(quote_id, 0, **bad)]),
+        )
+    assert await _count(migrated_engine, "claims") == 0
+
+
+async def test_a_claim_of_an_unknown_quote_rolls_back_its_events(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine
+) -> None:
+    run_id, _quote_id = await _run_with_quote(repository, migrated_engine)
+    before = len(await repository.events_after(run_id, 0))
+    with pytest.raises(IntegrityError):
+        await repository.append_events(
+            run_id,
+            RunStatus.EXPLAINING,
+            [_status(RunStatus.EXPLAINING)],
+            records=RunRecords(claims=[_verified(uuid.uuid4(), 0)]),
+        )
+    assert len(await repository.events_after(run_id, 0)) == before
+
+
+async def test_claims_are_removed_with_their_run(
+    repository: SqlRunRepository, migrated_engine: AsyncEngine
+) -> None:
+    run_id, quote_id = await _run_with_quote(repository, migrated_engine)
+    await repository.append_events(
+        run_id,
+        RunStatus.EXPLAINING,
+        [_status(RunStatus.EXPLAINING)],
+        records=RunRecords(claims=[_verified(quote_id, 0)]),
+    )
+    async with migrated_engine.begin() as connection:
+        await connection.execute(text("DELETE FROM runs WHERE id = :id"), {"id": run_id})
+    assert await _count(migrated_engine, "claims") == 0

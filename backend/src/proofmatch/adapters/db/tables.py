@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 
 __all__ = [
     "EMBEDDING_DIMENSIONS",
+    "claims",
     "document_chunks",
     "exclusions",
     "llm_calls",
@@ -249,5 +250,24 @@ llm_calls = Table(
     Column("stop_reason", Text),
     Column("cost_usd", Numeric(10, 6), nullable=False, server_default=text("0")),
     Column("error_code", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+)
+
+claims = Table(
+    "claims",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("quote_id", UUID(as_uuid=True), nullable=False),
+    Column("ordinal", Integer, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("text", Text),
+    Column("field_ref", Text),
+    Column("chunk_id", UUID(as_uuid=True)),
+    Column("evidence_start", Integer),
+    Column("evidence_end", Integer),
+    Column("verdict", Text, nullable=False),
+    Column("block_reason", Text),
+    Column("verifier_version", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
 )

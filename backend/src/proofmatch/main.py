@@ -20,6 +20,7 @@ from proofmatch.adapters.llm import GeminiProvider, build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.api.app import create_app
+from proofmatch.application.explaining import Explainer
 from proofmatch.application.extraction import Extractor
 from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
@@ -49,6 +50,7 @@ _llm = SpendGuard(
     call_cap=_settings.llm_daily_call_cap,
     token_cap=_settings.llm_daily_token_cap,
 )
+_retriever = Retriever(SqlChunkSearch(_engine), _embedder)
 _bus = InProcessEventBus()
 _executor = InProcessRunExecutor(
     RunOrchestrator(
@@ -60,6 +62,12 @@ _executor = InProcessRunExecutor(
             catalog=SqlCatalogRepository(_engine),
             gateway=_gateway,
             partner_deadline_s=_settings.partner_deadline_s,
+            explainer=Explainer(
+                _llm,
+                _retriever,
+                model=_settings.llm_model,
+                judge_model=_settings.judge_model,
+            ),
         ),
         instance_id=_settings.instance_id,
     )
@@ -108,4 +116,4 @@ app.state.run_executor = _executor
 app.state.event_bus = _bus
 app.state.llm = _llm
 app.state.embedder = _embedder
-app.state.retriever = Retriever(SqlChunkSearch(_engine), _embedder)
+app.state.retriever = _retriever

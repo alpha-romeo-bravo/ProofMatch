@@ -161,6 +161,12 @@ export interface components {
         AnswersRequest: {
             answers: components["schemas"]["AnswersBody"];
         };
+        /**
+         * BlockReason
+         * @description Why a draft was not released.
+         * @enum {string}
+         */
+        BlockReason: "bad_reference" | "not_grounded" | "number_not_in_quote" | "banned_phrase" | "rationale_policy" | "judge_unsupported" | "judge_contradicted" | "judge_unavailable";
         /** CancelRunResponse */
         CancelRunResponse: {
             /**
@@ -168,6 +174,41 @@ export interface components {
              * Format: uuid
              */
             run_id: string;
+        };
+        /**
+         * ClaimBlockedData
+         * @description A drafted claim that was not shown. It says which and why, never what it said.
+         */
+        ClaimBlockedData: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "term" | "rationale";
+            /** Quote Id */
+            quote_id: string;
+            reason: components["schemas"]["BlockReason"];
+        };
+        /** ClaimBlockedEvent */
+        ClaimBlockedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["ClaimBlockedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "claim.blocked";
         };
         /**
          * CreateRunRequest
@@ -196,6 +237,37 @@ export interface components {
          * @enum {string}
          */
         Employment: "employed" | "self_employed" | "retired" | "unemployed" | "student";
+        /**
+         * ExplanationVerifiedData
+         * @description Everything shown about one offer: its facts, its verified term claims and a rationale.
+         */
+        ExplanationVerifiedData: {
+            /** Claims */
+            claims: components["schemas"]["VerifiedClaimOut"][];
+            /** Quote Id */
+            quote_id: string;
+        };
+        /** ExplanationVerifiedEvent */
+        ExplanationVerifiedEvent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            data: components["schemas"]["ExplanationVerifiedData"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "explanation.verified";
+        };
         /**
          * FieldProblem
          * @description Where a request value was refused and why, never the value itself.
@@ -614,7 +686,7 @@ export interface components {
              */
             type: "run.completed";
         };
-        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
+        RunEvent: components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["ExplanationVerifiedEvent"] | components["schemas"]["ClaimBlockedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"];
         /** RunFailedData */
         RunFailedData: {
             /** Code */
@@ -648,7 +720,7 @@ export interface components {
             /** Degraded Reasons */
             degraded_reasons: string[];
             /** Events */
-            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
+            events: (components["schemas"]["RunStatusEvent"] | components["schemas"]["RedactionAppliedEvent"] | components["schemas"]["IntentParsedEvent"] | components["schemas"]["InputRequestedEvent"] | components["schemas"]["PartnersContactedEvent"] | components["schemas"]["PartnerRespondedEvent"] | components["schemas"]["PartnerFailedEvent"] | components["schemas"]["OffersRankedEvent"] | components["schemas"]["ExplanationVerifiedEvent"] | components["schemas"]["ClaimBlockedEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunFailedEvent"])[];
             /** Parent Run Id */
             parent_run_id?: string | null;
             /**
@@ -700,6 +772,25 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * VerifiedClaimOut
+         * @description A claim a person may be shown. The evidence offsets are served by the evidence call.
+         */
+        VerifiedClaimOut: {
+            /** Chunk Id */
+            chunk_id?: string | null;
+            /** Claim Id */
+            claim_id: string;
+            /** Field Ref */
+            field_ref?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "fact" | "term" | "rationale";
+            /** Text */
+            text: string;
         };
     };
     responses: never;

@@ -40,6 +40,8 @@ def test_run_event_is_a_discriminated_union_of_component_refs(
         "offers.ranked",
         "run.completed",
         "run.failed",
+        "explanation.verified",
+        "claim.blocked",
     }
 
 
@@ -72,3 +74,27 @@ def test_no_dangling_refs(make_settings: Callable[..., Settings]) -> None:
     for ref in refs(schemas):
         assert ref.startswith("#/components/schemas/")
         assert ref.removeprefix("#/components/schemas/") in schemas
+
+
+def test_the_claim_events_are_in_the_schema_and_blocked_claims_have_no_text(
+    make_settings: Callable[..., Settings],
+) -> None:
+    schemas = _schemas(make_settings)
+    claim = schemas["VerifiedClaimOut"]
+    assert set(claim["properties"]) == {"claim_id", "kind", "text", "field_ref", "chunk_id"}
+    assert set(claim["required"]) == {"claim_id", "kind", "text"}
+    assert claim["properties"]["kind"]["enum"] == ["fact", "term", "rationale"]
+    assert schemas["ExplanationVerifiedData"]["required"] == ["quote_id", "claims"]
+    blocked = schemas["ClaimBlockedData"]
+    assert set(blocked["properties"]) == {"quote_id", "kind", "reason"}
+    assert blocked["additionalProperties"] is False
+    assert set(schemas["BlockReason"]["enum"]) == {
+        "bad_reference",
+        "not_grounded",
+        "number_not_in_quote",
+        "banned_phrase",
+        "rationale_policy",
+        "judge_unsupported",
+        "judge_contradicted",
+        "judge_unavailable",
+    }

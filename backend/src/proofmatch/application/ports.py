@@ -25,6 +25,7 @@ __all__ = [
     "CatalogRepository",
     "ChunkHit",
     "ChunkSearch",
+    "ClaimRecord",
     "Clock",
     "CreateResult",
     "DailyCapReached",
@@ -182,6 +183,28 @@ class RankingRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaimRecord:
+    """One claim of an explanation, shown or blocked. A blocked claim has no text.
+
+    ``claim_id`` is the id the client sees for a verified claim. ``ordinal`` orders the
+    claims of one quote.
+    """
+
+    claim_id: UUID
+    quote_id: UUID
+    ordinal: int
+    kind: Literal["fact", "term", "rationale"]
+    verdict: Literal["verified", "blocked"]
+    text: str | None
+    field_ref: str | None
+    chunk_id: UUID | None
+    evidence_start: int | None
+    evidence_end: int | None
+    block_reason: str | None
+    verifier_version: str
+
+
+@dataclass(frozen=True, slots=True)
 class RunRecords:
     """Rows written in the same transaction as the events that announce them."""
 
@@ -192,6 +215,8 @@ class RunRecords:
     partner_calls: Sequence[PartnerCallRecord] = ()
     quotes: Sequence[QuoteRecord] = ()
     rankings: Sequence[RankingRecord] = ()
+    claims: Sequence[ClaimRecord] = ()
+    prompt_version: str | None = None
 
 
 class RunRepository(Protocol):

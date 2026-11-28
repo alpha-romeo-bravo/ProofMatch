@@ -28,7 +28,7 @@ from proofmatch.domain.intent_draft import (
     dropped_fields,
     normalise_extraction,
 )
-from proofmatch.prompts import load_prompt
+from proofmatch.prompts import load_prompt, split_sections
 
 __all__ = [
     "EXTRACTION_SCHEMA",
@@ -140,23 +140,11 @@ class Extraction:
     dropped: int
 
 
-def _sections(text: str) -> dict[str, str]:
-    """Split a prompt file into the bodies of its ``## `` sections, by lowercase heading."""
-    sections: dict[str, list[str]] = {}
-    current: list[str] | None = None
-    for line in text.splitlines():
-        if line.startswith("## "):
-            current = sections.setdefault(line[3:].strip().lower(), [])
-        elif current is not None:
-            current.append(line)
-    return {name: "\n".join(lines).strip() for name, lines in sections.items()}
-
-
 class Extractor:
     """Reads a redacted message into an ``IntentDraft`` through an ``LLMProvider``."""
 
     def __init__(self, llm: LLMProvider, *, model: str, timeout_s: float = 8.0) -> None:
-        sections = _sections(load_prompt(PROMPT_ID).text)
+        sections = split_sections(load_prompt(PROMPT_ID).text)
         self._system = sections["system"]
         self._instructions = sections["instructions"]
         self._llm = llm

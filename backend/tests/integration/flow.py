@@ -24,6 +24,10 @@ class SpyProvider:
         self._inner = inner
         self.requests: list[StructuredRequest] = []
 
+    def of(self, purpose: str) -> list[StructuredRequest]:
+        """The requests seen for one purpose."""
+        return [r for r in self.requests if r.purpose == purpose]
+
     async def generate(self, request: StructuredRequest) -> StructuredResult:
         self.requests.append(request)
         return await self._inner.generate(request)
