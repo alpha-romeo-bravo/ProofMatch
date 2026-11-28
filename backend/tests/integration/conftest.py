@@ -37,6 +37,7 @@ from proofmatch.application.extraction import Extractor
 from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
+from proofmatch.application.ports import LLMProvider
 from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
 from proofmatch.config.settings import Settings
@@ -141,7 +142,13 @@ async def build_stack(
         deadline_s: float = 4.0,
         model_faults: str = "",
         model_call_cap: int = 50,
+        provider: LLMProvider | None = None,
+        provider_name: str = "fake",
+        metered: bool = True,
+        model_name: str = "fake",
     ) -> Stack:
+        """``provider`` replaces the fake model; ``provider_name`` and ``metered`` tell the spend
+        guard what it wraps, and ``model_name`` is the model both model steps ask for."""
         settings = make_settings(
             instance_id="api-flow",
             partner_timeout_s=timeout_s,
@@ -149,6 +156,8 @@ async def build_stack(
             partner_retries=0,
             llm_fake_faults=model_faults,
             llm_daily_call_cap=model_call_cap,
+            llm_model=model_name,
+            judge_model=model_name,
         )
         simulator = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=create_simulator(faults or {})),
@@ -158,30 +167,30 @@ async def build_stack(
         repository = SqlRunRepository(migrated_engine)
         bus = InProcessEventBus()
         clock = SystemClock()
-        model = SpyProvider(build_provider(settings))
+        model = SpyProvider(provider if provider is not None else build_provider(settings))
         llm = SpendGuard(
             model,
             SqlLlmCallLog(migrated_engine),
             clock,
             call_cap=settings.llm_daily_call_cap,
             token_cap=settings.llm_daily_token_cap,
-            provider_name="fake",
-            metered=True,
+            provider_name=provider_name,
+            metered=metered,
         )
         orchestrator = RunOrchestrator(
             repository=repository,
             bus=bus,
             clock=clock,
             pipeline=MatchingPipeline(
-                intents=RunIntentSource(repository, Extractor(llm, model="fake")),
+                intents=RunIntentSource(repository, Extractor(llm, model=settings.llm_model)),
                 catalog=SqlCatalogRepository(migrated_engine),
                 gateway=gateway,
                 partner_deadline_s=settings.partner_deadline_s,
                 explainer=Explainer(
                     llm,
                     Retriever(SqlChunkSearch(migrated_engine), FakeEmbedder()),
-                    model="fake",
-                    judge_model="fake",
+                    model=settings.llm_model,
+                    judge_model=settings.judge_model,
                 ),
             ),
             instance_id=settings.instance_id,

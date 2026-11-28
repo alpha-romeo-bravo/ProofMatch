@@ -113,7 +113,8 @@ def write_cassette(directory: Path, request: StructuredRequest, result: Structur
             return
         raise CassetteConflict(key)
     directory.mkdir(parents=True, exist_ok=True)
-    stored = {"key": key, "request": _keyed_fields(request), "result": answer}
+    # Named so secret scanners do not take the request hash for a credential.
+    stored = {"request_sha256": key, "request": _keyed_fields(request), "result": answer}
     text = json.dumps(stored, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
     temporary = path.with_suffix(".json.tmp")
     temporary.write_bytes(text.encode("utf-8"))

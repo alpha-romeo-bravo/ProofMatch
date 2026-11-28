@@ -114,7 +114,8 @@ async def test_the_cassette_file_layout(tmp_path: Path) -> None:
     assert raw.endswith(b"\n")
     assert b"\r" not in raw
     stored = json.loads(raw)
-    assert stored["key"] == request_key(request)
+    assert stored["request_sha256"] == request_key(request)
+    assert "key" not in stored
     assert set(stored["request"]) == {
         "purpose",
         "prompt_id",

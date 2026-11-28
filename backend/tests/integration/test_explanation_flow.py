@@ -20,14 +20,11 @@ from proofmatch.domain.claims import OfferFacts
 from proofmatch.domain.loan_math import price_loan
 from proofmatch.seed.documents import TAG_CONTRADICTORY, TAG_INJECTION
 from proofmatch.seed.generator import generate_catalog
+from tests.integration.example import BANNED, MESSAGE
 from tests.integration.flow import Stack, events_of, run_to_end, scalar
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
-MESSAGE = (
-    "I want $8,000 to pay off two cards. I make about 4k a month, I'm employed full time, "
-    "credit is fair, I live in Texas."
-)
 POSTED: dict[str, object] = {
     "amount_cents": 800_000,
     "purpose": "debt_consolidation",
@@ -36,7 +33,6 @@ POSTED: dict[str, object] = {
     "employment": "employed",
     "state": "TX",
 }
-BANNED = re.compile(r"guarantee|approved|no[\s-]+fees|risk[\s-]*free|\bbest\b", re.IGNORECASE)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 

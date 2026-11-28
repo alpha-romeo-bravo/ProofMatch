@@ -24,6 +24,10 @@ class SpyProvider:
         self._inner = inner
         self.requests: list[StructuredRequest] = []
 
+    @property
+    def inner(self) -> LLMProvider:
+        return self._inner
+
     def of(self, purpose: str) -> list[StructuredRequest]:
         """The requests seen for one purpose."""
         return [r for r in self.requests if r.purpose == purpose]
@@ -54,13 +58,14 @@ async def run_to_end(
     key: str = "idem-key-0001",
     *,
     stop_at: set[str] = TERMINAL,
+    wait_s: float = 15,
 ) -> dict[str, Any]:
     """Create a run and poll until its status is in ``stop_at``; return its snapshot."""
     async with stack.client() as client:
         created = await client.post("/v1/runs", json=body, headers={"Idempotency-Key": key})
         assert created.status_code == 202
         run_id = created.json()["run_id"]
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(wait_s):
             while True:
                 snapshot: dict[str, Any] = (await client.get(f"/v1/runs/{run_id}")).json()
                 if snapshot["status"] in stop_at:
