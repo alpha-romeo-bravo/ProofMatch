@@ -448,13 +448,15 @@ class InMemoryLlmCallLog:
         self.fail_record: Exception | None = None
         self.fail_totals: Exception | None = None
 
-    async def totals_since(self, start: datetime) -> tuple[int, int]:
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
         if self.fail_totals is not None:
             raise self.fail_totals
         sent = [
             row
             for row in self.rows
-            if row.created_at >= start and row.error_code != "daily_cap_reached"
+            if row.created_at >= start
+            and row.provider == provider
+            and row.error_code != "daily_cap_reached"
         ]
         return len(sent), sum(row.input_tokens + row.output_tokens for row in sent)
 

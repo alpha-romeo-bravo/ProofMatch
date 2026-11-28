@@ -164,6 +164,8 @@ async def build_stack(
             clock,
             call_cap=settings.llm_daily_call_cap,
             token_cap=settings.llm_daily_token_cap,
+            provider_name="fake",
+            metered=True,
         )
         orchestrator = RunOrchestrator(
             repository=repository,

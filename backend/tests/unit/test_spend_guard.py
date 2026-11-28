@@ -9,6 +9,7 @@ from proofmatch.adapters.llm.fake import FakeLLMProvider
 from proofmatch.application.ports import (
     DailyCapReached,
     LLMError,
+    LLMProvider,
     LLMRefused,
     LLMTruncated,
     LLMUnavailable,
@@ -45,14 +46,24 @@ class CountingProvider:
 
 
 def _guard(
-    inner: CountingProvider,
+    inner: LLMProvider,
     log: InMemoryLlmCallLog,
     clock: ManualClock,
     *,
     call_cap: int = 3,
     token_cap: int = 1_000,
+    provider_name: str = "gemini",
+    metered: bool = True,
 ) -> SpendGuard:
-    return SpendGuard(inner, log, clock, call_cap=call_cap, token_cap=token_cap)
+    return SpendGuard(
+        inner,
+        log,
+        clock,
+        call_cap=call_cap,
+        token_cap=token_cap,
+        provider_name=provider_name,
+        metered=metered,
+    )
 
 
 async def test_calls_under_the_cap_pass_and_are_recorded() -> None:
@@ -102,7 +113,10 @@ async def test_refused_attempts_do_not_count_toward_the_cap() -> None:
         with pytest.raises(DailyCapReached):
             await guard.generate(make_llm_request())
 
-    assert await log.totals_since(datetime(2026, 1, 1, tzinfo=UTC)) == (1, TOKENS_PER_CALL)
+    assert await log.totals_since(datetime(2026, 1, 1, tzinfo=UTC), "gemini") == (
+        1,
+        TOKENS_PER_CALL,
+    )
     assert len(log.rows) == 4
 
 
@@ -217,7 +231,7 @@ async def test_latency_of_a_failed_call_is_what_the_clock_measured() -> None:
             raise LLMUnavailable(retryable=True)
 
     log, clock = InMemoryLlmCallLog(), ManualClock()
-    guard = SpendGuard(SlowFailure(clock), log, clock, call_cap=5, token_cap=1_000)
+    guard = _guard(SlowFailure(clock), log, clock, call_cap=5)
 
     with pytest.raises(LLMUnavailable):
         await guard.generate(make_llm_request())
@@ -278,6 +292,7 @@ async def test_wraps_the_fake_provider_end_to_end() -> None:
         clock,
         call_cap=5,
         token_cap=1_000,
+        provider_name="fake",
     )
 
     with pytest.raises(LLMUnavailable):
@@ -285,3 +300,68 @@ async def test_wraps_the_fake_provider_end_to_end() -> None:
 
     assert log.rows[0].error_code == "unavailable"
     assert log.rows[0].model == "test-model"
+
+
+async def test_every_recorded_row_carries_the_provider_name() -> None:
+    inner, log, clock = CountingProvider(), InMemoryLlmCallLog(), ManualClock()
+    failing = CountingProvider(LLMUnavailable(retryable=True))
+    guard = _guard(inner, log, clock, call_cap=2, provider_name="gemini")
+    failed = _guard(failing, log, clock, call_cap=100, provider_name="gemini")
+
+    await guard.generate(make_llm_request())
+    with pytest.raises(LLMUnavailable):
+        await failed.generate(make_llm_request())
+    with pytest.raises(DailyCapReached):
+        await guard.generate(make_llm_request())
+
+    assert [row.provider for row in log.rows] == ["gemini", "gemini", "gemini"]
+    assert [row.error_code for row in log.rows] == [None, "unavailable", "daily_cap_reached"]
+
+
+async def test_a_metered_guard_asks_for_the_totals_of_its_own_provider() -> None:
+    inner, log, clock = CountingProvider(), InMemoryLlmCallLog(), ManualClock()
+    other = _guard(inner, log, clock, call_cap=100, provider_name="fake")
+    for _ in range(3):
+        await other.generate(make_llm_request())
+
+    # Three calls of another provider are not counted against this provider's cap of one.
+    await _guard(inner, log, clock, call_cap=1, provider_name="gemini").generate(make_llm_request())
+
+    assert [row.provider for row in log.rows] == ["fake", "fake", "fake", "gemini"]
+    assert len(inner.calls) == 4
+
+
+async def test_an_unmetered_guard_above_the_cap_still_calls_and_records_the_row() -> None:
+    inner, log, clock = CountingProvider(), InMemoryLlmCallLog(), ManualClock()
+    guard = _guard(inner, log, clock, call_cap=0, token_cap=0, provider_name="fake", metered=False)
+
+    for _ in range(3):
+        result = await guard.generate(make_llm_request())
+
+    assert result.data == {"ok": 1}
+    assert len(inner.calls) == 3
+    assert [(row.provider, row.error_code) for row in log.rows] == [("fake", None)] * 3
+    assert (log.rows[0].input_tokens, log.rows[0].output_tokens) == (20, 2)
+
+
+async def test_an_unmetered_guard_never_reads_the_totals() -> None:
+    inner, log, clock = CountingProvider(), InMemoryLlmCallLog(), ManualClock()
+    log.fail_totals = OSError("db down")
+    guard = _guard(inner, log, clock, call_cap=0, provider_name="fake", metered=False)
+
+    result = await guard.generate(make_llm_request())
+
+    assert result.data == {"ok": 1}
+    assert len(log.rows) == 1
+
+
+async def test_an_unmetered_guard_records_a_failed_call_like_a_metered_one() -> None:
+    inner = CountingProvider(LLMRefused())
+    log, clock = InMemoryLlmCallLog(), ManualClock()
+    guard = _guard(inner, log, clock, provider_name="fake", metered=False)
+
+    with pytest.raises(LLMRefused):
+        await guard.generate(make_llm_request())
+
+    [row] = log.rows
+    assert (row.provider, row.error_code) == ("fake", "refused")

@@ -19,12 +19,13 @@ class SqlLlmCallLog:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
 
-    async def totals_since(self, start: datetime) -> tuple[int, int]:
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
         statement = select(
             func.count(),
             func.coalesce(func.sum(llm_calls.c.input_tokens + llm_calls.c.output_tokens), 0),
         ).where(
             llm_calls.c.created_at >= start,
+            or_(llm_calls.c.provider.is_(None), llm_calls.c.provider == provider),
             or_(llm_calls.c.error_code.is_(None), llm_calls.c.error_code != _REFUSED),
         )
         async with self._engine.connect() as connection:
@@ -44,6 +45,7 @@ class SqlLlmCallLog:
                     latency_ms=call.latency_ms,
                     stop_reason=call.stop_reason,
                     error_code=call.error_code,
+                    provider=call.provider,
                     created_at=call.created_at,
                 )
             )

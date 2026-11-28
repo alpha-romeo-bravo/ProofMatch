@@ -49,6 +49,8 @@ _llm = SpendGuard(
     _clock,
     call_cap=_settings.llm_daily_call_cap,
     token_cap=_settings.llm_daily_token_cap,
+    provider_name=_settings.llm_provider,
+    metered=_settings.llm_provider == "gemini",
 )
 _retriever = Retriever(SqlChunkSearch(_engine), _embedder)
 _bus = InProcessEventBus()

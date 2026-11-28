@@ -677,15 +677,17 @@ class LlmCallRecord:
     latency_ms: int
     stop_reason: str | None
     error_code: str | None
+    provider: str
     run_id: UUID | None
     created_at: datetime
 
 
 class LlmCallLog(Protocol):
-    async def totals_since(self, start: datetime) -> tuple[int, int]:
-        """Calls and tokens (input plus output) recorded at or after ``start``.
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
+        """Calls and tokens (input plus output) of ``provider`` recorded at or after ``start``.
 
-        Attempts refused for a reached cap were never sent and are not counted.
+        Rows whose provider was never recorded count for every provider, because their origin
+        is unknown. Attempts refused for a reached cap were never sent and are not counted.
         """
         ...
 

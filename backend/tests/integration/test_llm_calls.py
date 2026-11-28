@@ -1,9 +1,12 @@
 """The ``llm_calls`` table and its SQL log: schema, constraints and spend totals."""
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from alembic import command
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -30,10 +33,18 @@ EXPECTED_COLUMNS = {
     "stop_reason": "text",
     "cost_usd": "numeric",
     "error_code": "text",
+    "provider": "text",
     "created_at": "timestamp with time zone",
 }
 #: Short fixed vocabularies, never free text: nothing here may hold a prompt or an answer.
-SHORT_TEXT_COLUMNS = {"purpose", "model", "prompt_version", "stop_reason", "error_code"}
+SHORT_TEXT_COLUMNS = {
+    "purpose",
+    "model",
+    "prompt_version",
+    "stop_reason",
+    "error_code",
+    "provider",
+}
 DAY = datetime(2026, 3, 5, tzinfo=UTC)
 
 
@@ -47,6 +58,7 @@ def _call(**overrides: object) -> LlmCallRecord:
         "latency_ms": 3,
         "stop_reason": "complete",
         "error_code": None,
+        "provider": "fake",
         "run_id": None,
         "created_at": DAY + timedelta(hours=1),
     }
@@ -128,6 +140,7 @@ async def test_a_call_row_gets_defaults(db_session: AsyncSession) -> None:
     assert row["cache_write_tokens"] == 0
     assert row["cost_usd"] == 0
     assert row["run_id"] is None
+    assert row["provider"] is None
     assert row["created_at"] is not None
 
 
@@ -166,6 +179,7 @@ async def test_record_writes_every_field(
     assert (row["input_tokens"], row["output_tokens"], row["latency_ms"]) == (10, 5, 3)
     assert row["stop_reason"] is None
     assert row["error_code"] == "truncated"
+    assert row["provider"] == "fake"
     assert row["created_at"] == DAY + timedelta(hours=1)
 
 
@@ -173,7 +187,7 @@ async def test_totals_count_calls_and_tokens_since_the_start(
     migrated_engine: AsyncEngine, db_session: AsyncSession
 ) -> None:
     log = SqlLlmCallLog(migrated_engine)
-    assert await log.totals_since(DAY) == (0, 0)
+    assert await log.totals_since(DAY, "fake") == (0, 0)
 
     await log.record(_call(created_at=DAY - timedelta(seconds=1), input_tokens=1000))
     await log.record(_call(created_at=DAY))
@@ -182,7 +196,7 @@ async def test_totals_count_calls_and_tokens_since_the_start(
         _call(error_code="unavailable", stop_reason=None, input_tokens=0, output_tokens=0)
     )
 
-    assert await log.totals_since(DAY) == (3, 15 + 22 + 0)
+    assert await log.totals_since(DAY, "fake") == (3, 15 + 22 + 0)
 
 
 async def test_refused_attempts_are_recorded_but_not_counted(
@@ -200,8 +214,69 @@ async def test_refused_attempts_are_recorded_but_not_counted(
         )
     )
 
-    assert await log.totals_since(DAY) == (1, 15)
+    assert await log.totals_since(DAY, "fake") == (1, 15)
     assert len(await _rows(db_session)) == 2
+
+
+async def test_totals_count_only_the_rows_of_the_provider_and_rows_of_unknown_origin(
+    migrated_engine: AsyncEngine, db_session: AsyncSession
+) -> None:
+    log = SqlLlmCallLog(migrated_engine)
+    for _ in range(3):
+        await log.record(_call(provider="fake"))
+    await log.record(_call(provider="gemini"))
+    await db_session.execute(
+        text(
+            "INSERT INTO llm_calls (purpose, model, prompt_version, latency_ms, created_at) "
+            "VALUES ('extract', 'old', 'extract.v1', 1, :at)"
+        ),
+        {"at": DAY + timedelta(hours=2)},
+    )
+    await db_session.commit()
+
+    assert await log.totals_since(DAY, "gemini") == (2, 15)
+    assert await log.totals_since(DAY, "fake") == (4, 45)
+
+
+async def test_a_refused_row_is_not_counted_for_its_provider(
+    migrated_engine: AsyncEngine, db_session: AsyncSession
+) -> None:
+    log = SqlLlmCallLog(migrated_engine)
+    await log.record(_call(provider="gemini"))
+    await log.record(
+        _call(
+            provider="gemini",
+            error_code="daily_cap_reached",
+            stop_reason=None,
+            input_tokens=0,
+            output_tokens=0,
+            latency_ms=0,
+        )
+    )
+
+    assert await log.totals_since(DAY, "gemini") == (1, 15)
+
+
+async def test_the_provider_column_is_added_and_dropped_by_its_migration(
+    migrated_engine: AsyncEngine, run_alembic: Callable[..., Any]
+) -> None:
+    async def columns() -> set[str]:
+        async with migrated_engine.connect() as connection:
+            result = await connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'llm_calls'"
+                )
+            )
+            return {row[0] for row in result}
+
+    assert "provider" in await columns()
+
+    await run_alembic(command.downgrade, "0009")
+    assert "provider" not in await columns()
+
+    await run_alembic(command.upgrade, "head")
+    assert "provider" in await columns()
 
 
 async def test_the_guard_writes_rows_for_success_and_failure(
@@ -211,7 +286,12 @@ async def test_the_guard_writes_rows_for_success_and_failure(
     clock = ManualClock()
     log = SqlLlmCallLog(migrated_engine)
     healthy = SpendGuard(
-        FakeLLMProvider({"extract": lambda _r: {"ok": 1}}), log, clock, call_cap=2, token_cap=1_000
+        FakeLLMProvider({"extract": lambda _r: {"ok": 1}}),
+        log,
+        clock,
+        call_cap=2,
+        token_cap=1_000,
+        provider_name="fake",
     )
     broken = SpendGuard(
         FakeLLMProvider({"extract": lambda _r: {"ok": 1}}, {"extract": "unavailable"}),
@@ -219,6 +299,7 @@ async def test_the_guard_writes_rows_for_success_and_failure(
         clock,
         call_cap=5,
         token_cap=1_000,
+        provider_name="fake",
     )
 
     await healthy.generate(make_llm_request(run_id=run_id))
@@ -235,4 +316,5 @@ async def test_the_guard_writes_rows_for_success_and_failure(
     ]
     assert {r["run_id"] for r in rows} == {run_id}
     assert {r["model"] for r in rows} == {"fake", "test-model"}
+    assert {r["provider"] for r in rows} == {"fake"}
     assert all(r["prompt_version"] == "extract.v1" for r in rows)

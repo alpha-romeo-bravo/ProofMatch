@@ -250,6 +250,7 @@ llm_calls = Table(
     Column("stop_reason", Text),
     Column("cost_usd", Numeric(10, 6), nullable=False, server_default=text("0")),
     Column("error_code", Text),
+    Column("provider", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
 )
 
