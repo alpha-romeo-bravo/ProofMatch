@@ -16,6 +16,7 @@ from proofmatch.domain.claims import (
     OfferFacts,
     VerifiedClaim,
     fact_claims,
+    fact_claims_for,
     field_evidence,
     ranking_factors,
     simulation_claim,
@@ -206,6 +207,35 @@ def test_fact_claims_carry_no_evidence_and_belong_to_the_quote() -> None:
         assert claim.chunk_id is None
         assert claim.evidence_start is None
         assert claim.evidence_end is None
+
+
+def test_chosen_fact_kinds_give_those_claims_in_display_order_once_each() -> None:
+    facts_ = facts(penalty=True, late_fee=1_500)
+    everything = fact_claims(facts_)
+
+    chosen = fact_claims_for(
+        facts_, [FactKind.LATE_FEE, FactKind.APR, FactKind.LATE_FEE, FactKind.TERM]
+    )
+
+    assert [claim.field_ref for claim in chosen] == [
+        "quote.apr",
+        "quote.term_months",
+        "product.late_fee_cents",
+    ]
+    assert [claim.text for claim in chosen] == [
+        everything[0].text,
+        everything[2].text,
+        everything[7].text,
+    ]
+    assert all(claim.kind == "fact" and claim.quote_id == QUOTE_ID for claim in chosen)
+    assert len({claim.claim_id for claim in chosen}) == 3
+
+
+def test_no_chosen_fact_kind_gives_no_claims_and_all_of_them_give_all() -> None:
+    assert fact_claims_for(facts(), []) == []
+    assert [c.field_ref for c in fact_claims_for(facts(), set(FactKind))] == [
+        c.field_ref for c in fact_claims(facts())
+    ]
 
 
 def test_fact_claims_for_a_free_loan_with_no_penalties() -> None:

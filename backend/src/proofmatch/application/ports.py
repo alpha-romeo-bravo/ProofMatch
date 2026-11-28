@@ -585,7 +585,7 @@ class MatchPipeline(Protocol):
     async def run(self, ctx: RunContext) -> None: ...
 
 
-LLMPurpose = Literal["extract", "explain", "judge"]
+LLMPurpose = Literal["extract", "explain", "judge", "followup"]
 
 
 @dataclass(frozen=True, slots=True)

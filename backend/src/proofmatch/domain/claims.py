@@ -5,7 +5,7 @@ seal. Fact claims are written by the server from priced figures; term and ration
 issued by the verifier once a draft has passed every check. Nothing else can produce one.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -23,6 +23,7 @@ __all__ = [
     "OfferFacts",
     "VerifiedClaim",
     "fact_claims",
+    "fact_claims_for",
     "field_evidence",
     "ranking_factors",
     "simulation_claim",
@@ -184,6 +185,13 @@ def fact_claims(facts: OfferFacts) -> list[VerifiedClaim]:
     return [
         _issue(quote_id=facts.quote_id, kind="fact", text=text, field_ref=field_ref)
         for text, field_ref in rows
+    ]
+
+
+def fact_claims_for(facts: OfferFacts, kinds: Collection[FactKind]) -> list[VerifiedClaim]:
+    """The fact claims of the chosen kinds, in display order and once each, worded by the server."""
+    return [
+        claim for kind, claim in zip(FactKind, fact_claims(facts), strict=True) if kind in kinds
     ]
 
 
