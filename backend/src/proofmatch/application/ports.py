@@ -32,7 +32,10 @@ __all__ = [
     "Embedder",
     "EmbedderUnavailable",
     "EventBus",
+    "EvidenceReader",
+    "EvidenceSource",
     "ExclusionRecord",
+    "FactSource",
     "IdempotencyConflict",
     "IntentResolution",
     "IntentSource",
@@ -55,8 +58,10 @@ __all__ = [
     "PartnerQuoted",
     "PartnerResult",
     "PartnerTerms",
+    "PassageSource",
     "QuoteRecord",
     "RankingRecord",
+    "RankingSource",
     "RunContext",
     "RunExecutor",
     "RunNotFound",
@@ -748,3 +753,50 @@ class ChunkSearch(Protocol):
     async def keyword(self, product_version_id: UUID, query: str, k: int) -> list[ChunkHit]:
         """The ``k`` passages that match ``query`` as web-search syntax, best match first."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class FactSource:
+    """What stands behind a fact claim: the field it states, named and worded by the server."""
+
+    field_ref: str
+    label: str
+    value_text: str
+
+
+@dataclass(frozen=True, slots=True)
+class PassageSource:
+    """What stands behind a term claim: a product document passage and the span that supports it.
+
+    ``evidence_start`` and ``evidence_end`` are offsets into ``content``.
+    """
+
+    document_title: str
+    product_version: int
+    heading: str
+    content: str
+    evidence_start: int
+    evidence_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class RankingSource:
+    """What stands behind a rationale claim: the ranker's components, in the ranker's order."""
+
+    components: tuple[tuple[str, Decimal], ...]
+
+
+type EvidenceSource = FactSource | PassageSource | RankingSource
+
+
+class EvidenceReader(Protocol):
+    """Finds the evidence behind one verified claim of a run the caller owns.
+
+    Every way a claim can be out of reach (another caller's run, an unknown run or claim, a claim
+    of another run, a claim that was blocked, or evidence that is no longer there) is the same
+    answer: ``None``.
+    """
+
+    async def evidence(
+        self, session_id: UUID, run_id: UUID, claim_id: UUID
+    ) -> FactSource | PassageSource | RankingSource | None: ...

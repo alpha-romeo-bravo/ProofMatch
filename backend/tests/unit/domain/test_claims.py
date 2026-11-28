@@ -11,10 +11,12 @@ import pytest
 
 from proofmatch.domain import claims
 from proofmatch.domain.claims import (
+    RANKING_COMPONENT_NAMES,
     FactKind,
     OfferFacts,
     VerifiedClaim,
     fact_claims,
+    field_evidence,
     ranking_factors,
     template_rationale,
 )
@@ -331,3 +333,71 @@ def test_the_template_rationale_is_built_from_the_ranking_factors() -> None:
     assert template_rationale(QUOTE_ID, components).text == (
         "Ranked here mainly on " + " and ".join(ranking_factors(components)) + "."
     )
+
+
+# --- evidence for a fact ------------------------------------------------------------------
+
+
+def test_every_fact_field_ref_has_a_label_and_a_value() -> None:
+    offer = facts(penalty=True, late_fee=1_500)
+    rendered = {
+        claim.field_ref: field_evidence(claim.field_ref or "", offer)
+        for claim in fact_claims(offer)
+    }
+    assert rendered == {
+        "quote.apr": ("APR", "15.61%"),
+        "quote.monthly_payment_cents": ("Monthly payment", "$332.14"),
+        "quote.term_months": ("Term", "36 months"),
+        "quote.total_cost_cents": ("Interest and fees", "$2,205.04"),
+        "quote.fee_cents": ("Origination fee", "$250.00"),
+        "quote.net_received_cents": ("Amount received", "$9,750.00"),
+        "product.prepayment_penalty": ("Prepayment penalty", "Yes"),
+        "product.late_fee_cents": ("Late fee", "$15.00"),
+    }
+
+
+def test_evidence_for_no_fee_no_penalty_and_no_late_fee() -> None:
+    fig = figures(fee=0, net=1_000_000, total_cost=0, payment=27_778, apr="0")
+    offer = facts(penalty=False, late_fee=0, fig=fig)
+    assert field_evidence("quote.fee_cents", offer) == ("Origination fee", "$0.00")
+    assert field_evidence("product.prepayment_penalty", offer) == ("Prepayment penalty", "No")
+    assert field_evidence("product.late_fee_cents", offer) == ("Late fee", "$0.00")
+    assert field_evidence("quote.apr", offer) == ("APR", "0.00%")
+
+
+def test_evidence_is_none_for_a_field_that_is_not_a_fact() -> None:
+    offer = facts()
+    assert field_evidence("ranking.components", offer) is None
+    assert field_evidence("quote.sponsored", offer) is None
+    assert field_evidence("", offer) is None
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        facts(penalty=True, late_fee=1_500),
+        facts(penalty=False, late_fee=0),
+        facts(fig=price_loan(1_000_000, D("12"), D("2.5"), 36)),
+        facts(fig=price_loan(250_000, D("0"), D("0"), 12)),
+    ],
+)
+def test_the_value_of_a_fact_is_the_value_in_its_sentence(offer: OfferFacts) -> None:
+    no_value_wordings = {
+        "There is no origination fee.",
+        "There is no penalty for paying the loan off early.",
+        "There is no late payment fee.",
+    }
+    for claim in fact_claims(offer):
+        evidence = field_evidence(claim.field_ref or "", offer)
+        assert evidence is not None
+        _label, value = evidence
+        if claim.text in no_value_wordings:
+            continue
+        if claim.field_ref == "product.prepayment_penalty":
+            assert value == "Yes"
+            continue
+        assert value.removesuffix("%") in claim.text
+
+
+def test_ranking_component_names_are_the_four_ranker_components_in_order() -> None:
+    assert RANKING_COMPONENT_NAMES == ("cost", "affordability", "term_fit", "certainty")

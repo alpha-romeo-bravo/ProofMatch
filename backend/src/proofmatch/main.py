@@ -11,6 +11,7 @@ from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
+from proofmatch.adapters.db.evidence_repository import SqlEvidenceReader
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.embeddings import build_embedder
@@ -116,6 +117,7 @@ app = create_app(
 app.state.run_repository = _repository
 app.state.run_executor = _executor
 app.state.event_bus = _bus
+app.state.evidence_reader = SqlEvidenceReader(_engine)
 app.state.llm = _llm
 app.state.embedder = _embedder
 app.state.retriever = _retriever

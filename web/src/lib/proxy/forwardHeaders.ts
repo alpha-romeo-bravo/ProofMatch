@@ -9,6 +9,7 @@ const REQUEST_ALLOWED = [
   "last-event-id",
   "x-request-id",
   "accept",
+  "if-none-match",
 ] as const;
 
 const RESPONSE_ALLOWED = [
@@ -16,6 +17,8 @@ const RESPONSE_ALLOWED = [
   "cache-control",
   "x-request-id",
   "x-accel-buffering",
+  "etag",
+  "vary",
 ] as const;
 
 export function forwardRequestHeaders(incoming: Headers): Headers {

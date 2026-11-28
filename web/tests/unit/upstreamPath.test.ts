@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { upstreamPath } from "@/lib/proxy/upstreamPath";
 
 const id = "0b6b629a-1d61-4870-a577-a68f5461f7b1";
+const claim = "5c1f0f0e-52d4-4e0c-9a5b-0d0a0e6a9d11";
 
 describe("upstreamPath", () => {
   it("allows the run routes", () => {
@@ -10,6 +11,24 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["runs", id, "events"])).toBe(`/v1/runs/${id}/events`);
     expect(upstreamPath("POST", ["runs", id, "cancel"])).toBe(`/v1/runs/${id}/cancel`);
     expect(upstreamPath("POST", ["runs", id, "answers"])).toBe(`/v1/runs/${id}/answers`);
+  });
+
+  it("allows reading the evidence of a claim", () => {
+    expect(upstreamPath("GET", ["runs", id, "claims", claim, "evidence"])).toBe(
+      `/v1/runs/${id}/claims/${claim}/evidence`,
+    );
+  });
+
+  it("rejects the evidence route for other methods, ids and shapes", () => {
+    expect(upstreamPath("POST", ["runs", id, "claims", claim, "evidence"])).toBeNull();
+    expect(upstreamPath("PUT", ["runs", id, "claims", claim, "evidence"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claims", "not-a-uuid", "evidence"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claims", "..", "evidence"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", "not-a-uuid", "claims", claim, "evidence"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claims", claim, "evidence", "extra"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claims", claim])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claims", "evidence"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "claim", claim, "evidence"])).toBeNull();
   });
 
   it("rejects methods a route does not accept", () => {

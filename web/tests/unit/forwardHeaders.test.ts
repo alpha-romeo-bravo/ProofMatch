@@ -10,6 +10,7 @@ describe("forwardRequestHeaders", () => {
       "last-event-id": "4",
       "x-request-id": "req-1",
       accept: "text/event-stream",
+      "if-none-match": '"0123456789abcdef0123456789abcdef"',
     });
     const out = forwardRequestHeaders(incoming);
     expect(Object.fromEntries(out.entries())).toEqual({
@@ -19,6 +20,7 @@ describe("forwardRequestHeaders", () => {
       "last-event-id": "4",
       "x-request-id": "req-1",
       accept: "text/event-stream",
+      "if-none-match": '"0123456789abcdef0123456789abcdef"',
     });
   });
 
@@ -64,12 +66,16 @@ describe("forwardResponseHeaders", () => {
       "cache-control": "no-cache, no-transform",
       "x-request-id": "req-1",
       "x-accel-buffering": "no",
+      etag: '"0123456789abcdef0123456789abcdef"',
+      vary: "Cookie",
     });
     const out = forwardResponseHeaders(upstream);
     expect(out.get("content-type")).toBe("text/event-stream");
     expect(out.get("cache-control")).toBe("no-cache, no-transform");
     expect(out.get("x-request-id")).toBe("req-1");
     expect(out.get("x-accel-buffering")).toBe("no");
+    expect(out.get("etag")).toBe('"0123456789abcdef0123456789abcdef"');
+    expect(out.get("vary")).toBe("Cookie");
   });
 
   it("drops content-encoding, content-length and connection headers", () => {

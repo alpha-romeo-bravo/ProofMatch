@@ -23,6 +23,7 @@ from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import create_engine
+from proofmatch.adapters.db.evidence_repository import SqlEvidenceReader
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.embeddings.fake_embedder import FakeEmbedder
@@ -190,6 +191,7 @@ async def build_stack(
         app.state.run_repository = repository
         app.state.run_executor = executor
         app.state.event_bus = bus
+        app.state.evidence_reader = SqlEvidenceReader(migrated_engine)
         stack = Stack(app, executor, migrated_engine, gateway, simulator, model)
         built.append(stack)
         return stack

@@ -16,11 +16,13 @@ from proofmatch.domain.loan_math import LoanFigures
 from proofmatch.domain.money import MATH_CONTEXT
 
 __all__ = [
+    "RANKING_COMPONENT_NAMES",
     "ClaimKind",
     "FactKind",
     "OfferFacts",
     "VerifiedClaim",
     "fact_claims",
+    "field_evidence",
     "ranking_factors",
     "template_rationale",
 ]
@@ -183,6 +185,34 @@ def fact_claims(facts: OfferFacts) -> list[VerifiedClaim]:
     ]
 
 
+def field_evidence(field_ref: str, facts: OfferFacts) -> tuple[str, str] | None:
+    """The label and value shown as the evidence for a fact claim, or ``None`` for any other ref.
+
+    Values are worded with the same helpers as the fact sentences, so a fact and its evidence
+    cannot disagree.
+    """
+    figures = facts.figures
+    match field_ref:
+        case "quote.apr":
+            return "APR", f"{_percent(figures.apr)}%"
+        case "quote.monthly_payment_cents":
+            return "Monthly payment", _dollars(figures.monthly_payment_cents)
+        case "quote.term_months":
+            return "Term", f"{figures.term_months} months"
+        case "quote.total_cost_cents":
+            return "Interest and fees", _dollars(figures.total_cost_cents)
+        case "quote.fee_cents":
+            return "Origination fee", _dollars(figures.fee_cents)
+        case "quote.net_received_cents":
+            return "Amount received", _dollars(figures.net_received_cents)
+        case "product.prepayment_penalty":
+            return "Prepayment penalty", "Yes" if facts.prepayment_penalty else "No"
+        case "product.late_fee_cents":
+            return "Late fee", _dollars(facts.late_fee_cents)
+        case _:
+            return None
+
+
 _COMPONENT_PHRASES: Final = {
     "cost": "its overall cost",
     "affordability": "how its payment fits your budget",
@@ -190,6 +220,8 @@ _COMPONENT_PHRASES: Final = {
     "certainty": "how well you match its published criteria",
 }
 _COMPONENT_ORDER: Final = tuple(_COMPONENT_PHRASES)
+#: The names of the ranker's score components, in the fixed order used to break ties.
+RANKING_COMPONENT_NAMES: Final = _COMPONENT_ORDER
 
 
 def ranking_factors(components: Mapping[str, Decimal]) -> list[str]:

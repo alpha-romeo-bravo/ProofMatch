@@ -364,6 +364,37 @@
         "title": "ExplanationVerifiedEvent",
         "type": "object"
       },
+      "FieldEvidence": {
+        "additionalProperties": false,
+        "description": "A fact: the field behind it, named and worded by the server.",
+        "properties": {
+          "field_ref": {
+            "title": "Field Ref",
+            "type": "string"
+          },
+          "kind": {
+            "const": "field",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value_text": {
+            "title": "Value Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "field_ref",
+          "label",
+          "value_text"
+        ],
+        "title": "FieldEvidence",
+        "type": "object"
+      },
       "FieldProblem": {
         "description": "Where a request value was refused and why, never the value itself.",
         "properties": {
@@ -1071,6 +1102,52 @@
         "title": "PartnersContactedEvent",
         "type": "object"
       },
+      "PassageEvidence": {
+        "additionalProperties": false,
+        "description": "A term: a passage of the product's own document and the span of it that supports the claim.\n\n``evidence_start`` and ``evidence_end`` are offsets into ``content``.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
+          },
+          "evidence_end": {
+            "title": "Evidence End",
+            "type": "integer"
+          },
+          "evidence_start": {
+            "title": "Evidence Start",
+            "type": "integer"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "kind": {
+            "const": "passage",
+            "title": "Kind",
+            "type": "string"
+          },
+          "product_version": {
+            "title": "Product Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "document_title",
+          "product_version",
+          "heading",
+          "content",
+          "evidence_start",
+          "evidence_end"
+        ],
+        "title": "PassageEvidence",
+        "type": "object"
+      },
       "ProblemDetails": {
         "description": "Shape of every error body, for the OpenAPI document.",
         "properties": {
@@ -1140,6 +1217,59 @@
         ],
         "title": "Purpose",
         "type": "string"
+      },
+      "RankingComponent": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "cost",
+              "affordability",
+              "term_fit",
+              "certainty"
+            ],
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "examples": [
+              "15.605"
+            ],
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "RankingComponent",
+        "type": "object"
+      },
+      "RankingEvidence": {
+        "additionalProperties": false,
+        "description": "A rationale: the ranker's components for the offer.",
+        "properties": {
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/RankingComponent"
+            },
+            "title": "Components",
+            "type": "array"
+          },
+          "kind": {
+            "const": "ranking",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "components"
+        ],
+        "title": "RankingEvidence",
+        "type": "object"
       },
       "ReadinessResponse": {
         "properties": {
@@ -2105,6 +2235,108 @@
           }
         },
         "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/claims/{claim_id}/evidence": {
+      "get": {
+        "description": "The evidence behind one shown claim of the caller's own run.",
+        "operationId": "get_evidence_v1_runs__run_id__claims__claim_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "claim_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Claim Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "field": "#/components/schemas/FieldEvidence",
+                      "passage": "#/components/schemas/PassageEvidence",
+                      "ranking": "#/components/schemas/RankingEvidence"
+                    },
+                    "propertyName": "kind"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/FieldEvidence"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PassageEvidence"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RankingEvidence"
+                    }
+                  ],
+                  "title": "Response Get Evidence V1 Runs  Run Id  Claims  Claim Id  Evidence Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "The evidence has not changed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Evidence not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Evidence",
         "tags": [
           "runs"
         ]

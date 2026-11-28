@@ -110,6 +110,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/claims/{claim_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evidence
+         * @description The evidence behind one shown claim of the caller's own run.
+         */
+        get: operations["get_evidence_v1_runs__run_id__claims__claim_id__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}/events": {
         parameters: {
             query?: never;
@@ -267,6 +287,23 @@ export interface components {
              * @enum {string}
              */
             type: "explanation.verified";
+        };
+        /**
+         * FieldEvidence
+         * @description A fact: the field behind it, named and worded by the server.
+         */
+        FieldEvidence: {
+            /** Field Ref */
+            field_ref: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "field";
+            /** Label */
+            label: string;
+            /** Value Text */
+            value_text: string;
         };
         /**
          * FieldProblem
@@ -568,6 +605,31 @@ export interface components {
             type: "partners.contacted";
         };
         /**
+         * PassageEvidence
+         * @description A term: a passage of the product's own document and the span of it that supports the claim.
+         *
+         *     ``evidence_start`` and ``evidence_end`` are offsets into ``content``.
+         */
+        PassageEvidence: {
+            /** Content */
+            content: string;
+            /** Document Title */
+            document_title: string;
+            /** Evidence End */
+            evidence_end: number;
+            /** Evidence Start */
+            evidence_start: number;
+            /** Heading */
+            heading: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "passage";
+            /** Product Version */
+            product_version: number;
+        };
+        /**
          * ProblemDetails
          * @description Shape of every error body, for the OpenAPI document.
          */
@@ -595,6 +657,32 @@ export interface components {
          * @enum {string}
          */
         Purpose: "debt_consolidation" | "home_improvement" | "major_purchase" | "medical" | "other";
+        /** RankingComponent */
+        RankingComponent: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "cost" | "affordability" | "term_fit" | "certainty";
+            /**
+             * Value
+             * @example 15.605
+             */
+            value: string;
+        };
+        /**
+         * RankingEvidence
+         * @description A rationale: the ranker's components for the offer.
+         */
+        RankingEvidence: {
+            /** Components */
+            components: components["schemas"]["RankingComponent"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "ranking";
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /** Checks */
@@ -1065,6 +1153,56 @@ export interface operations {
             };
             /** @description Run already finished or busy */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_evidence_v1_runs__run_id__claims__claim_id__evidence_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                run_id: string;
+                claim_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldEvidence"] | components["schemas"]["PassageEvidence"] | components["schemas"]["RankingEvidence"];
+                };
+            };
+            /** @description The evidence has not changed */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

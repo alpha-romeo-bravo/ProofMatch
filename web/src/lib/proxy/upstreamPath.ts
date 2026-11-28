@@ -16,6 +16,7 @@ const ROUTES: readonly { method: Method; pattern: readonly string[] }[] = [
   { method: "GET", pattern: ["runs", ":id", "events"] },
   { method: "POST", pattern: ["runs", ":id", "cancel"] },
   { method: "POST", pattern: ["runs", ":id", "answers"] },
+  { method: "GET", pattern: ["runs", ":id", "claims", ":id", "evidence"] },
 ];
 
 /** The API path for a proxied request, or `null` when it is not allowed. */
