@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -43,6 +44,28 @@ _SETTINGS_ENV_VARS = (
 )
 
 VALID_SECRET = "s" * 32
+
+
+def live_tests_selected(expression: str) -> bool:
+    """Whether a ``-m`` expression asks for tests that call the real model service.
+
+    Only an expression that names ``live`` without ``not`` in front of it does, so a run selected
+    by any other marker (``-m integration``, say) never reaches the model.
+    """
+    words = re.findall(r"\w+", expression)
+    return any(
+        word == "live" and (index == 0 or words[index - 1] != "not")
+        for index, word in enumerate(words)
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if live_tests_selected(str(config.getoption("markexpr") or "")):
+        return
+    skip = pytest.mark.skip(reason="calls the real model service; select it with -m live")
+    for item in items:
+        if item.get_closest_marker("live") is not None:
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
