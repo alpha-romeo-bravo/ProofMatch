@@ -15,6 +15,7 @@ rationale are withheld the same way. Both steps share one deadline.
 """
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -106,6 +107,21 @@ JUDGE_UNAVAILABLE: Final = "judge_unavailable"
 type DraftFailure = Literal["model_unavailable", "daily_cap_reached"]
 
 _log = structlog.get_logger(__name__)
+
+# The model sees each block's label ("offer o1 passage c3") and may repeat it with the words
+# around the short name. Only that optional prefix is accepted; the rest must be the exact short
+# name, so anything else stays unknown.
+_OFFER_REF: Final = re.compile(r"(?:offer[ _-]*)?(o\d+)", re.IGNORECASE)
+_PASSAGE_REF: Final = re.compile(
+    r"(?:(?:offer[ _-]*o\d+[ _-]*)?passage[ _-]*)?(c\d+)", re.IGNORECASE
+)
+_CLAIM_REF: Final = re.compile(r"(?:claim[ _-]*)?(t\d+)(?:[ _-]*cites[ _-]*c\d+)?", re.IGNORECASE)
+
+
+def _short_name(pattern: re.Pattern[str], ref: str) -> str:
+    """The short name inside ``ref``, or ``ref`` itself when it is not written in a known way."""
+    found = pattern.fullmatch(ref)
+    return found.group(1).lower() if found else ref
 
 
 class _Strict(BaseModel):
@@ -407,12 +423,16 @@ class Explainer:
             # Only the fact is logged: the model's text is never repeated.
             _log.warning("explanation.schema_violation", stage="draft")
             return None
-        names = [offer.offer for offer in output.offers]
+        offers = [
+            offer.model_copy(update={"offer": _short_name(_OFFER_REF, offer.offer)})
+            for offer in output.offers
+        ]
+        names = [offer.offer for offer in offers]
         known = {f"o{position}" for position in range(1, offer_count + 1)}
         if len(set(names)) != len(names) or not set(names) <= known:
             _log.warning("explanation.schema_violation", stage="draft")
             return None
-        return output
+        return output.model_copy(update={"offers": offers})
 
     async def _generate(
         self,
@@ -502,7 +522,7 @@ class Explainer:
             if draft is None:
                 continue
             for claim in draft.term_claims:
-                chunk_id = by_ref.get(claim.passage)
+                chunk_id = by_ref.get(_short_name(_PASSAGE_REF, claim.passage))
                 if chunk_id is None:
                     plan.terms.append(
                         BlockedClaim(offer.quote_id, "term", BlockReason.BAD_REFERENCE)
@@ -581,7 +601,7 @@ class Explainer:
         except ValidationError:
             _log.warning("explanation.schema_violation", stage="judge")
             return None
-        by_claim = {item.claim: item for item in output.verdicts}
+        by_claim = {_short_name(_CLAIM_REF, item.claim): item for item in output.verdicts}
         wanted = {f"t{index}" for index in range(1, claim_count + 1)}
         passages = {f"c{index}" for index in range(1, passage_count + 1)}
         ordered = [f"t{index}" for index in range(1, claim_count + 1)]
@@ -589,7 +609,7 @@ class Explainer:
             len(output.verdicts) == claim_count
             and set(by_claim) == wanted
             and all(
-                (item.conflicting_passage in passages)
+                (_short_name(_PASSAGE_REF, item.conflicting_passage or "") in passages)
                 if item.verdict == "contradicted"
                 else item.conflicting_passage is None
                 for item in output.verdicts

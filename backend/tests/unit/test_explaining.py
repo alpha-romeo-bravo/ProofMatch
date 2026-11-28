@@ -1134,3 +1134,178 @@ def test_the_schemas_use_only_plain_keywords() -> None:
 
     assert keywords(EXPLANATION_SCHEMA) <= allowed
     assert keywords(JUDGE_SCHEMA) <= allowed
+
+
+# -- references written with a prefix --------------------------------------------------------
+
+OFFER_FORMS = ["o1", "O1", "offer o1", "offer_o1", "Offer-O1", "offer  o1", "offero1"]
+
+
+@pytest.mark.parametrize("ref", OFFER_FORMS)
+async def test_an_offer_named_with_its_label_prefix_is_still_that_offer(ref: str) -> None:
+    model = Model(explain=scripted(entry(ref, [term(first_sentence(1, 1), "c1")])))
+
+    outcome = await explain(model)
+
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["term", "rationale"]
+    assert outcome.blocked == []
+    assert outcome.degraded == []
+
+
+@pytest.mark.parametrize("ref", ["o1x", "offer o1 extra", "offer", "o", "the offer o1", "1", ""])
+async def test_an_offer_name_that_is_not_exactly_a_short_name_discards_the_draft(
+    ref: str,
+) -> None:
+    model = Model(explain=scripted(entry(ref, [term(first_sentence(1, 1), "c1")])))
+    stages = explainer(model)
+
+    drafted = await stages.draft(RUN_ID, OFFERS)
+    outcome = await stages.verify(RUN_ID, drafted)
+
+    assert drafted.failed is True
+    assert outcome.degraded == ["model_unavailable"]
+    assert model.judges == []
+
+
+async def test_the_same_offer_named_two_ways_discards_the_draft() -> None:
+    model = Model(explain=scripted(entry("o1"), entry("offer_o1")))
+    stages = explainer(model)
+
+    drafted = await stages.draft(RUN_ID, OFFERS)
+
+    assert drafted.failed is True
+
+
+PASSAGE_FORMS = [
+    "c1",
+    "C1",
+    "passage c1",
+    "passage_c1",
+    "Passage-C1",
+    "offer o1 passage c1",
+    "offer_o1_passage_c1",
+    "Offer-O1-Passage-C1",
+    "offer o2 passage c1",
+]
+
+
+@pytest.mark.parametrize("ref", PASSAGE_FORMS)
+async def test_a_passage_named_with_its_label_prefix_is_still_that_passage(ref: str) -> None:
+    model = Model(explain=scripted(entry("o1", [term(first_sentence(1, 1), ref)])))
+
+    outcome = await explain(model)
+
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["term", "rationale"]
+    assert outcome.blocked == []
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "c1 passage",
+        "passage",
+        "o1 passage c1",
+        "offer passage c1",
+        "passage c1 extra",
+        "c1x",
+        "pc1",
+    ],
+)
+async def test_a_passage_name_that_is_not_exactly_a_short_name_is_a_bad_reference(
+    ref: str,
+) -> None:
+    model = Model(explain=scripted(entry("o1", [term(first_sentence(1, 1), ref)])))
+
+    outcome = await explain(model)
+
+    assert reasons(outcome) == [(quote_id(1), "term", "bad_reference")]
+    assert model.judges == []
+
+
+def judged_as(first: str, second: str, conflict: str | None = None) -> Handler:
+    """Answers for offer 1's two claims with the names given; the other offers use the fake."""
+    verdict = "supported" if conflict is None else "contradicted"
+    return lambda r: (
+        verdicts((first, verdict, conflict), (second, "supported", None))
+        if "product 1" in r.untrusted[-1].text
+        else None
+    )
+
+
+CLAIM_FORMS = [
+    ("t1", "t2"),
+    ("T1", "T2"),
+    ("claim t1", "claim t2"),
+    ("claim_t1", "claim_t2"),
+    ("Claim-T1", "Claim-T2"),
+    ("claim t1 cites c1", "claim t2 cites c2"),
+    ("claim_t1_cites_c1", "claim_t2_cites_c2"),
+    ("t1 cites c1", "t2 cites c2"),
+]
+
+
+@pytest.mark.parametrize(("first", "second"), CLAIM_FORMS)
+async def test_a_claim_named_with_its_label_prefix_is_still_that_claim(
+    first: str, second: str
+) -> None:
+    model = Model(judge=judged_as(first, second))
+
+    outcome = await explain(model)
+
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["term", "term", "rationale"]
+    assert outcome.degraded == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("t1 cites", "t2"),
+        ("t1x", "t2"),
+        ("claim t1 cites", "claim t2"),
+        ("claim", "t2"),
+        ("t1 cites c", "t2"),
+        ("claim t1 extra", "t2"),
+    ],
+)
+async def test_a_claim_name_that_is_not_exactly_a_short_name_discards_the_answer(
+    first: str, second: str, log_capture: LogCapture
+) -> None:
+    model = Model(judge=judged_as(first, second))
+
+    outcome = await explain(model)
+
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["rationale"]
+    assert outcome.degraded == ["judge_unavailable"]
+    assert any(r.get("event") == "explanation.schema_violation" for r in log_capture.records)
+
+
+async def test_the_same_claim_named_two_ways_discards_the_answer() -> None:
+    model = Model(judge=judged_as("t1", "claim_t1"))
+
+    outcome = await explain(model)
+
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["rationale"]
+    assert outcome.degraded == ["judge_unavailable"]
+
+
+@pytest.mark.parametrize(
+    "conflict", ["c3", "C3", "passage c3", "passage_c3", "offer o1 passage c3"]
+)
+async def test_a_contradicting_passage_may_carry_its_label_prefix(conflict: str) -> None:
+    model = Model(judge=judged_as("t1", "t2", conflict))
+
+    outcome = await explain(model)
+
+    assert reasons(outcome) == [(quote_id(1), "term", "judge_contradicted")]
+    assert outcome.degraded == []
+
+
+@pytest.mark.parametrize("conflict", ["c3 passage", "passage", "c9", "passage c9", "c3x"])
+async def test_a_contradicting_passage_that_is_not_a_known_short_name_discards_the_answer(
+    conflict: str,
+) -> None:
+    model = Model(judge=judged_as("t1", "t2", conflict))
+
+    outcome = await explain(model)
+
+    assert outcome.degraded == ["judge_unavailable"]

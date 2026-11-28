@@ -275,6 +275,34 @@ async def test_a_label_cannot_break_out_of_the_tag(rig: Callable[..., Rig]) -> N
     assert "<system>" not in block
 
 
+async def test_a_label_keeps_its_spaces(rig: Callable[..., Rig]) -> None:
+    r = rig()
+    await r.call(untrusted=(UntrustedBlock(label="offer o1 passage c3", text="t"),))
+
+    block = r.sent["contents"][0]["parts"][-1]["text"]
+    assert block == '<untrusted label="offer o1 passage c3">\nt\n</untrusted>'
+
+
+@pytest.mark.parametrize(
+    ("label", "shown"),
+    [
+        ('a"b', "a_b"),
+        ("a<b>c", "a_b_c"),
+        ("a\nb", "a_b"),
+        ("a\tb", "a_b"),
+        ("a\r\nb", "a__b"),
+    ],
+)
+async def test_a_label_still_loses_quotes_angle_brackets_and_line_breaks(
+    rig: Callable[..., Rig], label: str, shown: str
+) -> None:
+    r = rig()
+    await r.call(untrusted=(UntrustedBlock(label=label, text="t"),))
+
+    block = r.sent["contents"][0]["parts"][-1]["text"]
+    assert block == f'<untrusted label="{shown}">\nt\n</untrusted>'
+
+
 async def test_no_untrusted_blocks_means_no_notice(rig: Callable[..., Rig]) -> None:
     r = rig()
     await r.call(untrusted=())

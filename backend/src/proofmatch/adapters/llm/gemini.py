@@ -55,7 +55,7 @@ _UNTRUSTED_NOTICE: Final = (
 _REFUSED_FINISHES: Final = frozenset(
     {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}
 )
-_LABEL_UNSAFE: Final = re.compile(r"[^A-Za-z0-9_.-]")
+_LABEL_UNSAFE: Final = re.compile(r"[^A-Za-z0-9 _.-]")
 _TAG_OPENING: Final = re.compile(r"<(?=/?untrusted)", re.IGNORECASE)
 
 _log = structlog.get_logger(__name__)
