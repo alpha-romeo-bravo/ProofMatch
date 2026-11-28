@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Final, Literal, Never, Self
 from uuid import UUID, uuid4
 
+from proofmatch.domain.followup import Simulation
 from proofmatch.domain.loan_math import LoanFigures
 from proofmatch.domain.money import MATH_CONTEXT
 
@@ -24,6 +25,7 @@ __all__ = [
     "fact_claims",
     "field_evidence",
     "ranking_factors",
+    "simulation_claim",
     "template_rationale",
 ]
 
@@ -183,6 +185,28 @@ def fact_claims(facts: OfferFacts) -> list[VerifiedClaim]:
         _issue(quote_id=facts.quote_id, kind="fact", text=text, field_ref=field_ref)
         for text, field_ref in rows
     ]
+
+
+def _months(count: int) -> str:
+    return f"{count} month" if count == 1 else f"{count} months"
+
+
+def simulation_claim(quote_id: UUID, sim: Simulation) -> VerifiedClaim:
+    """The sentence for a payment simulation, worded by the server from the computed figures."""
+    interest = _dollars(sim.total_interest_cents)
+    if sim.extra_monthly_cents == 0:
+        text = (
+            f"At the same rate over {_months(sim.term_months)}, the monthly payment would be "
+            f"{_dollars(sim.monthly_payment_cents)} and interest would come to {interest}."
+        )
+    else:
+        scope = f" over {_months(sim.term_months)}" if sim.term_changed else ""
+        text = (
+            f"At the same rate{scope}, paying {_dollars(sim.extra_monthly_cents)} more each "
+            f"month would pay the loan off in {_months(sim.months_to_payoff)}, "
+            f"with interest of {interest}."
+        )
+    return _issue(quote_id=quote_id, kind="fact", text=text, field_ref="simulation")
 
 
 def field_evidence(field_ref: str, facts: OfferFacts) -> tuple[str, str] | None:

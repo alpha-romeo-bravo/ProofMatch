@@ -12,9 +12,11 @@ from proofmatch.domain.money import MATH_CONTEXT, round_half_up_cents
 
 __all__ = [
     "LoanFigures",
+    "Payoff",
     "apr_pct",
     "fee_cents",
     "monthly_payment_cents",
+    "payoff_with_extra",
     "price_loan",
 ]
 
@@ -41,6 +43,14 @@ class LoanFigures:
     total_paid_cents: int
     total_cost_cents: int
     apr: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class Payoff:
+    """How long a loan takes to pay off and the interest it costs along the way."""
+
+    months_to_payoff: int
+    total_interest_cents: int
 
 
 def _require_int(name: str, value: int, *, minimum: int) -> None:
@@ -105,6 +115,33 @@ def apr_pct(net_received_cents: int, monthly_payment_cents: int, months: int) ->
     return ctx.divide(ctx.add(low, high), _TWO).quantize(
         _APR_PLACES, rounding=ROUND_HALF_UP, context=ctx
     )
+
+
+def payoff_with_extra(
+    principal_cents: int, annual_rate_pct: Decimal, months: int, extra_monthly_cents: int
+) -> Payoff:
+    """Pay a loan off month by month, adding a fixed extra amount to the scheduled payment.
+
+    Each month's interest is the balance at the monthly rate, rounded half up to the cent. The
+    payment is the scheduled level payment for ``months`` plus the extra, and the final payment
+    is whatever balance and interest remain. With no extra the payoff takes exactly ``months``.
+    """
+    _require_int("principal_cents", principal_cents, minimum=1)
+    _require_int("months", months, minimum=1)
+    _require_int("extra_monthly_cents", extra_monthly_cents, minimum=0)
+    _require_pct("annual_rate_pct", annual_rate_pct)
+    payment = monthly_payment_cents(principal_cents, annual_rate_pct, months) + extra_monthly_cents
+    monthly_rate = MATH_CONTEXT.divide(annual_rate_pct, _HUNDRED * _TWELVE)
+    balance = principal_cents
+    total_interest = 0
+    month = 0
+    while True:
+        month += 1
+        interest = round_half_up_cents(MATH_CONTEXT.multiply(Decimal(balance), monthly_rate))
+        total_interest += interest
+        if month == months or balance + interest <= payment:
+            return Payoff(months_to_payoff=month, total_interest_cents=total_interest)
+        balance += interest - payment
 
 
 def price_loan(
