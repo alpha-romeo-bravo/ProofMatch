@@ -12,7 +12,9 @@ from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from proofmatch.domain.catalog import ProductRules
+from proofmatch.domain.claims import SimulationEvidenceText as SimulationSource
 from proofmatch.domain.eligibility import MatchStatus
+from proofmatch.domain.followup import FollowUpStatus, UnverifiedReason
 from proofmatch.domain.intent import Intent
 from proofmatch.domain.intent_draft import IntentDraft
 from proofmatch.domain.loan_math import LoanFigures
@@ -36,6 +38,7 @@ __all__ = [
     "EvidenceSource",
     "ExclusionRecord",
     "FactSource",
+    "FollowUpRepository",
     "IdempotencyConflict",
     "IntentResolution",
     "IntentSource",
@@ -50,6 +53,7 @@ __all__ = [
     "LlmCallRecord",
     "MatchPipeline",
     "NewEvent",
+    "OfferBasis",
     "PartnerCallRecord",
     "PartnerFailed",
     "PartnerFailureReason",
@@ -59,17 +63,24 @@ __all__ = [
     "PartnerResult",
     "PartnerTerms",
     "PassageSource",
+    "QuestionBusy",
+    "QuestionLimitReached",
     "QuoteRecord",
     "RankingRecord",
     "RankingSource",
+    "Replayed",
     "RunContext",
     "RunExecutor",
+    "RunNotAnswerable",
     "RunNotFound",
     "RunRecords",
     "RunRepository",
     "RunSnapshot",
+    "SimulationSource",
     "StaleStatus",
+    "Started",
     "StoredEvent",
+    "StoredFollowUp",
     "StructuredRequest",
     "StructuredResult",
     "UntrustedBlock",
@@ -82,6 +93,18 @@ class IdempotencyConflict(Exception):
 
 class RunNotFound(Exception):
     """No such run, or it belongs to another session."""
+
+
+class RunNotAnswerable(Exception):
+    """The run has not finished with at least one ranked offer, so it cannot be asked about."""
+
+
+class QuestionBusy(Exception):
+    """A question of this run is still being answered."""
+
+
+class QuestionLimitReached(Exception):
+    """The run has already been asked as many questions as it may be."""
 
 
 class StaleStatus(Exception):
@@ -207,6 +230,8 @@ class ClaimRecord:
     evidence_end: int | None
     block_reason: str | None
     verifier_version: str
+    #: The figures of a simulation claim: whole numbers and a flag, never text.
+    simulation: Mapping[str, int | bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -786,7 +811,7 @@ class RankingSource:
     components: tuple[tuple[str, Decimal], ...]
 
 
-type EvidenceSource = FactSource | PassageSource | RankingSource
+type EvidenceSource = FactSource | PassageSource | RankingSource | SimulationSource
 
 
 class EvidenceReader(Protocol):
@@ -799,4 +824,106 @@ class EvidenceReader(Protocol):
 
     async def evidence(
         self, session_id: UUID, run_id: UUID, claim_id: UUID
-    ) -> FactSource | PassageSource | RankingSource | None: ...
+    ) -> FactSource | PassageSource | RankingSource | SimulationSource | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class OfferBasis:
+    """One ranked offer of a finished run, as a question about it needs it.
+
+    There is no sponsorship flag, no payout and no score here.
+    """
+
+    quote_id: UUID
+    product_version_id: UUID
+    partner_name: str
+    product_name: str
+    figures: LoanFigures
+    prepayment_penalty: bool
+    late_fee_cents: int
+    offered_terms: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFollowUp:
+    """A finished question as stored: its redacted text, how it ended and what was shown.
+
+    ``answer`` holds the shown claims and the number removed, as the client sees them.
+    """
+
+    follow_up_id: UUID
+    question: str
+    status: FollowUpStatus
+    reason: UnverifiedReason | None
+    answer: Mapping[str, Any]
+    redaction: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Replayed:
+    """The question was asked before with the same key and the same words."""
+
+    stored: StoredFollowUp
+
+
+@dataclass(frozen=True, slots=True)
+class Started:
+    """The question was recorded as pending; ``offers`` are the run's top ranked offers."""
+
+    follow_up_id: UUID
+    offers: tuple[OfferBasis, ...]
+
+
+class FollowUpRepository(Protocol):
+    """Where questions about a finished run are kept.
+
+    No call holds a transaction open between ``begin`` and ``complete``: the model is asked in
+    between.
+    """
+
+    async def begin(
+        self,
+        *,
+        session_id: UUID,
+        run_id: UUID,
+        idempotency_key: str,
+        request_hash: str,
+        question_redacted: str,
+        redaction_summary: Mapping[str, int],
+        prompt_version: str,
+        now: datetime,
+        stale_after_s: float,
+        limit: int,
+    ) -> Replayed | Started:
+        """Record a question as pending, or find the answer to the same request.
+
+        In one transaction: the run must be the session's (``RunNotFound``), finished with at
+        least one ranked offer (``RunNotAnswerable``); a pending question older than
+        ``stale_after_s`` is given up as unverified for ``deadline``; the same key with the same
+        hash is ``Replayed`` (``QuestionBusy`` while it is still pending), with another hash
+        ``IdempotencyConflict``; another pending question is ``QuestionBusy`` and ``limit``
+        questions already asked is ``QuestionLimitReached``.
+        """
+        ...
+
+    async def complete(
+        self,
+        *,
+        follow_up_id: UUID,
+        status: FollowUpStatus,
+        reason: UnverifiedReason | None,
+        answer: Mapping[str, Any],
+        trace: Sequence[Mapping[str, Any]],
+        claims: Sequence[ClaimRecord],
+        completed_at: datetime,
+    ) -> StoredFollowUp:
+        """Write how a pending question ended and its claims, in one transaction.
+
+        A question already given up (it went stale meanwhile) keeps what it was given and
+        gets no claims; what is stored is returned either way.
+        """
+        ...
+
+    async def list(self, session_id: UUID, run_id: UUID) -> Sequence[StoredFollowUp]:
+        """The finished questions of the session's run, oldest first. ``RunNotFound`` otherwise."""
+        ...

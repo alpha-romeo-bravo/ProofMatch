@@ -1,8 +1,8 @@
 """Evidence: what stands behind a claim that was shown.
 
-A fact shows the field it states, a term shows the passage and the span that supports it, and a
-rationale shows the ranker's components. Evidence never changes once a claim exists, so a hit
-is cacheable by the one browser that asked.
+A fact shows the field it states, a term shows the passage and the span that supports it, a
+rationale shows the ranker's components and a simulation shows the figures worked out for it.
+Evidence never changes once a claim exists, so a hit is cacheable by the one browser that asked.
 """
 
 import hashlib
@@ -25,6 +25,7 @@ from proofmatch.application.ports import (
     FactSource,
     PassageSource,
     RankingSource,
+    SimulationSource,
 )
 from proofmatch.observability.context import bind_run
 
@@ -36,6 +37,7 @@ __all__ = [
     "PassageEvidence",
     "RankingComponent",
     "RankingEvidence",
+    "SimulationEvidence",
     "build_evidence_router",
     "etag_matches",
     "etag_of",
@@ -95,8 +97,20 @@ class RankingEvidence(_Model):
     components: list[RankingComponent]
 
 
+class SimulationEvidence(_Model):
+    """A simulation: the figures the server worked out for it, worded by the server."""
+
+    kind: Literal["simulation"]
+    term_months: int
+    extra_monthly_text: str
+    monthly_payment_text: str
+    months_to_payoff: int
+    total_interest_text: str
+
+
 EvidenceResponse = Annotated[
-    FieldEvidence | PassageEvidence | RankingEvidence, Field(discriminator="kind")
+    FieldEvidence | PassageEvidence | RankingEvidence | SimulationEvidence,
+    Field(discriminator="kind"),
 ]
 
 _RESPONSE: TypeAdapter[EvidenceResponse] = TypeAdapter(EvidenceResponse)
@@ -146,6 +160,15 @@ def _render(source: EvidenceSource) -> EvidenceResponse:
                     RankingComponent.model_validate({"name": name, "value": value})
                     for name, value in source.components
                 ],
+            )
+        case SimulationSource():
+            return SimulationEvidence(
+                kind="simulation",
+                term_months=source.term_months,
+                extra_monthly_text=source.extra_monthly_text,
+                monthly_payment_text=source.monthly_payment_text,
+                months_to_payoff=source.months_to_payoff,
+                total_interest_text=source.total_interest_text,
             )
 
 

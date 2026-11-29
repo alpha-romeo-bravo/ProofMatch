@@ -1218,6 +1218,100 @@
         "title": "Purpose",
         "type": "string"
       },
+      "QuestionAnswer": {
+        "description": "How a question ended.\n\n``question`` is what the person wrote with personal details masked; ``message`` is a fixed\nsentence for a question that was not answered; ``claims`` are only claims that passed\nverification; ``removed`` counts the claims that did not.",
+        "properties": {
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedClaimOut"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "question_id": {
+            "format": "uuid",
+            "title": "Question Id",
+            "type": "string"
+          },
+          "redaction": {
+            "items": {
+              "$ref": "#/components/schemas/RedactionType"
+            },
+            "title": "Redaction",
+            "type": "array"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "answered",
+              "not_found",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question_id",
+          "question",
+          "status",
+          "message",
+          "claims",
+          "removed",
+          "redaction"
+        ],
+        "title": "QuestionAnswer",
+        "type": "object"
+      },
+      "QuestionList": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionAnswer"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "QuestionList",
+        "type": "object"
+      },
+      "QuestionRequest": {
+        "additionalProperties": false,
+        "description": "The question, 1 to 500 characters. The service checks its length, so that a refusal has\na code of its own.",
+        "properties": {
+          "question": {
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "QuestionRequest",
+        "type": "object"
+      },
       "RankingComponent": {
         "additionalProperties": false,
         "properties": {
@@ -1763,6 +1857,47 @@
         "title": "RunStatusEvent",
         "type": "object"
       },
+      "SimulationEvidence": {
+        "additionalProperties": false,
+        "description": "A simulation: the figures the server worked out for it, worded by the server.",
+        "properties": {
+          "extra_monthly_text": {
+            "title": "Extra Monthly Text",
+            "type": "string"
+          },
+          "kind": {
+            "const": "simulation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "monthly_payment_text": {
+            "title": "Monthly Payment Text",
+            "type": "string"
+          },
+          "months_to_payoff": {
+            "title": "Months To Payoff",
+            "type": "integer"
+          },
+          "term_months": {
+            "title": "Term Months",
+            "type": "integer"
+          },
+          "total_interest_text": {
+            "title": "Total Interest Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "term_months",
+          "extra_monthly_text",
+          "monthly_payment_text",
+          "months_to_payoff",
+          "total_interest_text"
+        ],
+        "title": "SimulationEvidence",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -2291,7 +2426,8 @@
                     "mapping": {
                       "field": "#/components/schemas/FieldEvidence",
                       "passage": "#/components/schemas/PassageEvidence",
-                      "ranking": "#/components/schemas/RankingEvidence"
+                      "ranking": "#/components/schemas/RankingEvidence",
+                      "simulation": "#/components/schemas/SimulationEvidence"
                     },
                     "propertyName": "kind"
                   },
@@ -2304,6 +2440,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/RankingEvidence"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SimulationEvidence"
                     }
                   ],
                   "title": "Response Get Evidence V1 Runs  Run Id  Claims  Claim Id  Evidence Get"
@@ -2444,6 +2583,168 @@
           }
         },
         "summary": "Stream Run Events",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/questions": {
+      "get": {
+        "description": "The questions of the run that were answered, oldest first.",
+        "operationId": "list_questions_v1_runs__run_id__questions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Questions",
+        "tags": [
+          "runs"
+        ]
+      },
+      "post": {
+        "description": "Ask a question about a run that finished with offers. It is answered with verified\nclaims or a fixed sentence; the same key and question again returns the same answer.",
+        "operationId": "ask_question_v1_runs__run_id__questions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Missing or malformed Idempotency-Key"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Run not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The run has no offers to ask about, a question is still being answered, or the run has had all the questions it may have"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid message or reused Idempotency-Key"
+          }
+        },
+        "summary": "Ask Question",
         "tags": [
           "runs"
         ]

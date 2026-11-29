@@ -24,6 +24,7 @@ from proofmatch.application.ports import (
     FactSource,
     PassageSource,
     RankingSource,
+    SimulationSource,
 )
 from proofmatch.config.settings import Settings
 from proofmatch.domain.claims import RANKING_COMPONENT_NAMES
@@ -54,6 +55,15 @@ RANKING = RankingSource(
         ("affordability", Decimal("1.0000")),
         ("certainty", Decimal("0.7000")),
     )
+)
+
+
+SIMULATION = SimulationSource(
+    term_months=48,
+    extra_monthly_text="$50.00",
+    monthly_payment_text="$263.32",
+    months_to_payoff=41,
+    total_interest_text="$2,100.00",
 )
 
 
@@ -148,6 +158,22 @@ async def test_a_rationale_shows_the_ranking_components_in_order(build: Build) -
             {"name": "affordability", "value": "1.0000"},
             {"name": "certainty", "value": "0.7000"},
         ],
+    }
+
+
+async def test_a_simulation_shows_the_figures_the_server_worked_out(build: Build) -> None:
+    stack = build(SIMULATION)
+
+    response = await stack.client.get(URL)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "kind": "simulation",
+        "term_months": 48,
+        "extra_monthly_text": "$50.00",
+        "monthly_payment_text": "$263.32",
+        "months_to_payoff": 41,
+        "total_interest_text": "$2,100.00",
     }
 
 

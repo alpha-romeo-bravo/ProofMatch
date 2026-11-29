@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { upstreamPath } from "@/lib/proxy/upstreamPath";
+import { timeoutFor, upstreamPath } from "@/lib/proxy/upstreamPath";
 
 const id = "0b6b629a-1d61-4870-a577-a68f5461f7b1";
 const claim = "5c1f0f0e-52d4-4e0c-9a5b-0d0a0e6a9d11";
@@ -11,6 +11,22 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["runs", id, "events"])).toBe(`/v1/runs/${id}/events`);
     expect(upstreamPath("POST", ["runs", id, "cancel"])).toBe(`/v1/runs/${id}/cancel`);
     expect(upstreamPath("POST", ["runs", id, "answers"])).toBe(`/v1/runs/${id}/answers`);
+  });
+
+  it("allows asking and reading the questions of a run", () => {
+    expect(upstreamPath("POST", ["runs", id, "questions"])).toBe(`/v1/runs/${id}/questions`);
+    expect(upstreamPath("GET", ["runs", id, "questions"])).toBe(`/v1/runs/${id}/questions`);
+  });
+
+  it("rejects the questions route for other methods, ids and shapes", () => {
+    expect(upstreamPath("PUT", ["runs", id, "questions"])).toBeNull();
+    expect(upstreamPath("DELETE", ["runs", id, "questions"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", "not-a-uuid", "questions"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", "..", "questions"])).toBeNull();
+    expect(upstreamPath("GET", ["runs", id, "questions", "extra"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", id, "questions", claim])).toBeNull();
+    expect(upstreamPath("POST", ["questions"])).toBeNull();
+    expect(upstreamPath("POST", ["runs", id, "question"])).toBeNull();
   });
 
   it("allows reading the evidence of a claim", () => {
@@ -57,5 +73,21 @@ describe("upstreamPath", () => {
     expect(upstreamPath("GET", ["runs", `${id}/../x`])).toBeNull();
     expect(upstreamPath("GET", ["runs", "%2e%2e"])).toBeNull();
     expect(upstreamPath("POST", ["runs", "not-a-uuid", "answers"])).toBeNull();
+  });
+});
+
+describe("timeoutFor", () => {
+  it("gives a question to the model more time than any other call", () => {
+    expect(timeoutFor("POST", ["runs", id, "questions"])).toBe(30_000);
+  });
+
+  it("keeps every other call at ten seconds", () => {
+    expect(timeoutFor("GET", ["runs", id, "questions"])).toBe(10_000);
+    expect(timeoutFor("POST", ["runs"])).toBe(10_000);
+    expect(timeoutFor("POST", ["runs", id, "answers"])).toBe(10_000);
+    expect(timeoutFor("POST", ["runs", id, "cancel"])).toBe(10_000);
+    expect(timeoutFor("GET", ["runs", id])).toBe(10_000);
+    expect(timeoutFor("GET", ["runs", id, "claims", claim, "evidence"])).toBe(10_000);
+    expect(timeoutFor("POST", ["runs", id, "questions", "extra"])).toBe(10_000);
   });
 });

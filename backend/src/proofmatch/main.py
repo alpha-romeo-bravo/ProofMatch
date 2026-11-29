@@ -12,6 +12,7 @@ from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import PostgresProbe, create_engine
 from proofmatch.adapters.db.evidence_repository import SqlEvidenceReader
+from proofmatch.adapters.db.follow_up_repository import SqlFollowUpRepository
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.embeddings import build_embedder
@@ -23,10 +24,12 @@ from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.api.app import create_app
 from proofmatch.application.explaining import Explainer
 from proofmatch.application.extraction import Extractor
+from proofmatch.application.followup import FollowUpAgent
 from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import EmbedderUnavailable
+from proofmatch.application.questions import QuestionService
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
@@ -121,3 +124,14 @@ app.state.evidence_reader = SqlEvidenceReader(_engine)
 app.state.llm = _llm
 app.state.embedder = _embedder
 app.state.retriever = _retriever
+app.state.question_service = QuestionService(
+    SqlFollowUpRepository(_engine),
+    FollowUpAgent(
+        _llm,
+        _retriever,
+        model=_settings.llm_model,
+        judge_model=_settings.judge_model,
+    ),
+    _settings.session_secret.get_secret_value(),
+    _clock,
+)

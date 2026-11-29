@@ -24,6 +24,7 @@ from proofmatch.adapters.db.catalog_repository import SqlCatalogRepository
 from proofmatch.adapters.db.chunk_search import SqlChunkSearch
 from proofmatch.adapters.db.engine import create_engine
 from proofmatch.adapters.db.evidence_repository import SqlEvidenceReader
+from proofmatch.adapters.db.follow_up_repository import SqlFollowUpRepository
 from proofmatch.adapters.db.llm_calls_repository import SqlLlmCallLog
 from proofmatch.adapters.db.run_repository import SqlRunRepository
 from proofmatch.adapters.embeddings.fake_embedder import FakeEmbedder
@@ -34,10 +35,12 @@ from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.api.app import create_app
 from proofmatch.application.explaining import Explainer
 from proofmatch.application.extraction import Extractor
+from proofmatch.application.followup import FollowUpAgent
 from proofmatch.application.intent_source import RunIntentSource
 from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import LLMProvider
+from proofmatch.application.questions import QuestionService
 from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
 from proofmatch.config.settings import Settings
@@ -177,6 +180,7 @@ async def build_stack(
             provider_name=provider_name,
             metered=metered,
         )
+        retriever = Retriever(SqlChunkSearch(migrated_engine), FakeEmbedder())
         orchestrator = RunOrchestrator(
             repository=repository,
             bus=bus,
@@ -188,7 +192,7 @@ async def build_stack(
                 partner_deadline_s=settings.partner_deadline_s,
                 explainer=Explainer(
                     llm,
-                    Retriever(SqlChunkSearch(migrated_engine), FakeEmbedder()),
+                    retriever,
                     model=settings.llm_model,
                     judge_model=settings.judge_model,
                 ),
@@ -201,6 +205,14 @@ async def build_stack(
         app.state.run_executor = executor
         app.state.event_bus = bus
         app.state.evidence_reader = SqlEvidenceReader(migrated_engine)
+        app.state.question_service = QuestionService(
+            SqlFollowUpRepository(migrated_engine),
+            FollowUpAgent(
+                llm, retriever, model=settings.llm_model, judge_model=settings.judge_model
+            ),
+            settings.session_secret.get_secret_value(),
+            clock,
+        )
         stack = Stack(app, executor, migrated_engine, gateway, simulator, model)
         built.append(stack)
         return stack

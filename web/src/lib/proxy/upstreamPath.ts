@@ -16,6 +16,8 @@ const ROUTES: readonly { method: Method; pattern: readonly string[] }[] = [
   { method: "GET", pattern: ["runs", ":id", "events"] },
   { method: "POST", pattern: ["runs", ":id", "cancel"] },
   { method: "POST", pattern: ["runs", ":id", "answers"] },
+  { method: "POST", pattern: ["runs", ":id", "questions"] },
+  { method: "GET", pattern: ["runs", ":id", "questions"] },
   { method: "GET", pattern: ["runs", ":id", "claims", ":id", "evidence"] },
 ];
 
@@ -29,4 +31,20 @@ export function upstreamPath(method: string, segments: readonly string[]): strin
     if (matches) return `/v1/${segments.join("/")}`;
   }
   return null;
+}
+
+/** Longest wait for the API to start answering, and for a whole non-stream call. */
+const DEFAULT_TIMEOUT_MS = 10_000;
+/** A question is answered by a model that takes several steps, so it may take longer. */
+const QUESTION_TIMEOUT_MS = 30_000;
+
+/** How long a proxied call may take: longer for asking a question, the same for every other. */
+export function timeoutFor(method: string, segments: readonly string[]): number {
+  const asking =
+    method === "POST" &&
+    segments.length === 3 &&
+    segments[0] === "runs" &&
+    isUuid(segments[1]) &&
+    segments[2] === "questions";
+  return asking ? QUESTION_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }

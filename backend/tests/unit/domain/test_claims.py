@@ -20,6 +20,7 @@ from proofmatch.domain.claims import (
     field_evidence,
     ranking_factors,
     simulation_claim,
+    simulation_evidence,
     template_rationale,
 )
 from proofmatch.domain.followup import Simulation
@@ -541,3 +542,35 @@ def test_the_simulation_text_holds_only_the_servers_figures(sim: Simulation) -> 
     written.update(int(number) for number in re.findall(r"\d+", text_without_money))
 
     assert written <= allowed
+
+
+def test_simulation_evidence_words_the_figures_with_the_same_money_format_as_the_sentence() -> None:
+    evidence = simulation_evidence(
+        simulation(
+            term=48, extra=5_000, payment=26_332, months=41, interest=210_000, term_changed=True
+        )
+    )
+
+    assert evidence.term_months == 48
+    assert evidence.extra_monthly_text == "$50.00"
+    assert evidence.monthly_payment_text == "$263.32"
+    assert evidence.months_to_payoff == 41
+    assert evidence.total_interest_text == "$2,100.00"
+
+
+def test_simulation_evidence_of_no_extra_payment_is_zero_dollars() -> None:
+    evidence = simulation_evidence(simulation(term=60, payment=21_000, months=60, interest=1))
+
+    assert evidence.extra_monthly_text == "$0.00"
+    assert evidence.total_interest_text == "$0.01"
+
+
+def test_every_figure_of_the_evidence_appears_in_the_claim_sentence() -> None:
+    sim = simulation(extra=10_000, months=27, interest=143_093)
+
+    text = simulation_claim(QUOTE_ID, sim).text
+    evidence = simulation_evidence(sim)
+
+    assert evidence.extra_monthly_text in text
+    assert evidence.total_interest_text in text
+    assert f"{evidence.months_to_payoff} months" in text

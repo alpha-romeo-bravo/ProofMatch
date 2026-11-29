@@ -22,11 +22,17 @@ from proofmatch.adapters.db.tables import (
     rankings,
     runs,
 )
-from proofmatch.application.ports import FactSource, PassageSource, RankingSource
-from proofmatch.domain.claims import RANKING_COMPONENT_NAMES, OfferFacts, field_evidence
+from proofmatch.application.ports import FactSource, PassageSource, RankingSource, SimulationSource
+from proofmatch.domain.claims import (
+    RANKING_COMPONENT_NAMES,
+    OfferFacts,
+    field_evidence,
+    simulation_evidence,
+)
+from proofmatch.domain.followup import Simulation
 from proofmatch.domain.loan_math import LoanFigures
 
-__all__ = ["SqlEvidenceReader"]
+__all__ = ["SqlEvidenceReader", "figures_of"]
 
 _log = structlog.get_logger(__name__)
 
@@ -37,13 +43,14 @@ class SqlEvidenceReader:
 
     async def evidence(
         self, session_id: UUID, run_id: UUID, claim_id: UUID
-    ) -> FactSource | PassageSource | RankingSource | None:
+    ) -> FactSource | PassageSource | RankingSource | SimulationSource | None:
         statement = (
             select(
                 claims.c.kind,
                 claims.c.field_ref,
                 claims.c.evidence_start,
                 claims.c.evidence_end,
+                claims.c.simulation,
                 quotes.c.id.label("quote_id"),
                 quotes.c.interest_rate,
                 quotes.c.apr,
@@ -90,8 +97,10 @@ class SqlEvidenceReader:
         return source
 
 
-def _source(row: Any) -> FactSource | PassageSource | RankingSource | None:
+def _source(row: Any) -> FactSource | PassageSource | RankingSource | SimulationSource | None:
     match row.kind:
+        case "fact" if row.field_ref == "simulation":
+            return _simulation(row)
         case "fact":
             return _fact(row)
         case "term":
@@ -101,11 +110,10 @@ def _source(row: Any) -> FactSource | PassageSource | RankingSource | None:
     return None
 
 
-def _fact(row: Any) -> FactSource | None:
-    if row.quote_id is None or row.field_ref is None:
-        return None
+def figures_of(row: Any) -> LoanFigures:
+    """The priced figures of a row holding the columns of a quote."""
     # The total paid is not stored; it is the cost of the loan plus what was received.
-    figures = LoanFigures(
+    return LoanFigures(
         amount_cents=row.amount_cents,
         term_months=row.term_months,
         interest_rate=row.interest_rate,
@@ -116,9 +124,32 @@ def _fact(row: Any) -> FactSource | None:
         total_cost_cents=row.total_cost_cents,
         apr=row.apr,
     )
+
+
+def _simulation(row: Any) -> SimulationSource | None:
+    stored = row.simulation
+    if stored is None:
+        return None
+    try:
+        simulation = Simulation(
+            term_months=int(stored["term_months"]),
+            extra_monthly_cents=int(stored["extra_monthly_cents"]),
+            monthly_payment_cents=int(stored["monthly_payment_cents"]),
+            months_to_payoff=int(stored["months_to_payoff"]),
+            total_interest_cents=int(stored["total_interest_cents"]),
+            term_changed=bool(stored["term_changed"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    return simulation_evidence(simulation)
+
+
+def _fact(row: Any) -> FactSource | None:
+    if row.quote_id is None or row.field_ref is None:
+        return None
     facts = OfferFacts(
         quote_id=row.quote_id,
-        figures=figures,
+        figures=figures_of(row),
         prepayment_penalty=row.prepayment_penalty,
         late_fee_cents=row.late_fee_cents,
     )
