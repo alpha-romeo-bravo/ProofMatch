@@ -45,4 +45,12 @@ describe("redactionText", () => {
     expect(redactionText(["hologram" as RedactionType])).toBeNull();
     expect(redactionText([])).toBeNull();
   });
+
+  it("says question when the noun is question, and request by default", () => {
+    expect(redactionText(["email"], "question")).toBe(
+      "We removed an email address before saving your question.",
+    );
+    expect(redactionText(["email"], "request")).toBe(redactionText(["email"]));
+    expect(redactionText([], "question")).toBeNull();
+  });
 });

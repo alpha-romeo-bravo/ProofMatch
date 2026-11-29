@@ -570,3 +570,225 @@ test("journey: axe clean on questions and an open source", async ({ page }, test
   expect(await fitsScreen()).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
 });
+
+const PENALTY_QUESTION = "Is there a penalty if I repay early?";
+const CRYPTO_QUESTION = "Can I pay with crypto?";
+const SIMULATION_QUESTION = "What if I pay $50 more each month?";
+
+const questionBox = (page: Page) => page.getByPlaceholder("Ask about these offers…");
+const askButton = (page: Page) => page.getByRole("button", { name: "Ask", exact: true });
+const askedQuestions = (page: Page) => page.getByRole("list", { name: "Your questions" });
+const busyLine = (page: Page) => page.getByText("Checking the documents…");
+
+/** The question and its answer, found by the question's text. */
+const answerTo = (page: Page, question: string) =>
+  askedQuestions(page).locator(":scope > li").filter({ hasText: question });
+
+async function askAbout(page: Page, question: string) {
+  await questionBox(page).fill(question);
+  await askButton(page).click();
+}
+
+/** A run with offers, opened and ready for a question. */
+async function finishedRun(page: Page) {
+  await ask(page);
+  await expectFinishedRun(page);
+  await expect(questionBox(page)).toBeVisible();
+}
+
+test.describe("questions about the offers", () => {
+  test("a verified answer opens its source, a decline says so, and a reload keeps both", async ({
+    page,
+  }) => {
+    await finishedRun(page);
+
+    await askAbout(page, PENALTY_QUESTION);
+    const answer = answerTo(page, PENALTY_QUESTION);
+    const claim = answer.locator("[data-claim-kind=term] > button");
+    await expect(claim).toHaveCount(1);
+    await expect(questionBox(page)).toHaveValue("");
+
+    await claim.click();
+    await expect(claim).toHaveAttribute("aria-expanded", "true");
+    await expect(answer.locator("mark")).toBeVisible();
+    expect(((await answer.locator("mark").textContent()) ?? "").length).toBeGreaterThan(0);
+
+    await askAbout(page, CRYPTO_QUESTION);
+    await expect(
+      answerTo(page, CRYPTO_QUESTION).getByText("The documents don't say."),
+    ).toBeVisible();
+    await expect(askedQuestions(page).locator(":scope > li")).toHaveCount(2);
+
+    await page.reload();
+    await expectFinishedRun(page);
+    const items = askedQuestions(page).locator(":scope > li");
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toContainText(PENALTY_QUESTION);
+    await expect(items.nth(1)).toContainText(CRYPTO_QUESTION);
+    await expect(
+      answerTo(page, CRYPTO_QUESTION).getByText("The documents don't say."),
+    ).toBeVisible();
+
+    // The first answer's claim still opens its source after the reload.
+    await answerTo(page, PENALTY_QUESTION).locator("[data-claim-kind=term] > button").click();
+    await expect(answerTo(page, PENALTY_QUESTION).locator("mark")).toBeVisible();
+  });
+
+  test("a payment simulation is a claim whose source lists the figures", async ({ page }) => {
+    await finishedRun(page);
+    await askAbout(page, SIMULATION_QUESTION);
+
+    const answer = answerTo(page, SIMULATION_QUESTION);
+    const claim = answer.locator("[data-claim-kind=fact] > button");
+    await expect(claim).toHaveCount(1);
+    await claim.click();
+    const panel = answer.locator(`[id="${await claim.getAttribute("aria-controls")}"]`);
+    await expect(panel.getByText("Extra each month")).toBeVisible();
+    await expect(panel.getByText("Monthly payment")).toBeVisible();
+    await expect(panel.getByText("Months to pay off")).toBeVisible();
+    await expect(panel.getByText("Total interest")).toBeVisible();
+    await expect(panel.locator("mark")).toHaveCount(0);
+  });
+
+  test("the question is shown as plain text and personal details are masked", async ({ page }) => {
+    await finishedRun(page);
+    await askAbout(page, "Is <b>this</b> a penalty? Call me on 555-123-4567.");
+
+    const item = askedQuestions(page).locator(":scope > li").first();
+    await expect(item).toContainText("Is <b>this</b> a penalty?");
+    await expect(askedQuestions(page).locator("b")).toHaveCount(0);
+    await expect(page.getByText("555-123-4567")).toHaveCount(0);
+    await expect(
+      page.getByText("We removed a phone number before saving your question."),
+    ).toBeVisible();
+  });
+
+  test("the question box is not shown before the run has offers", async ({ page }) => {
+    await ask(page, MESSAGE_WITHOUT_STATE);
+    await expect(questionsHeading(page)).toBeVisible();
+    await expect(questionBox(page)).toHaveCount(0);
+  });
+
+  test("a question in flight shows the busy line and cannot be sent twice", async ({ page }) => {
+    await finishedRun(page);
+    const posts: string[] = [];
+    await page.route("**/api/runs/*/questions", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts.push(route.request().url());
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return route.continue();
+    });
+
+    await questionBox(page).fill(CRYPTO_QUESTION);
+    await askButton(page).dblclick();
+    await expect(busyLine(page)).toBeVisible();
+    await expect(askButton(page)).toBeDisabled();
+    await expect(answerTo(page, CRYPTO_QUESTION)).toBeVisible();
+    await expect(busyLine(page)).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+  });
+
+  test("a failed question keeps its text, is retried with the same key, and new text gets a new one", async ({
+    page,
+  }) => {
+    await finishedRun(page);
+    const keys: (string | undefined)[] = [];
+    let calls = 0;
+    await page.route("**/api/runs/*/questions", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      calls += 1;
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (calls === 1) return route.abort("failed");
+      if (calls === 2) {
+        return route.fulfill({
+          status: 409,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            type: "about:blank",
+            title: "Server words that must not show",
+            detail: "Neither must these",
+            status: 409,
+            code: "question_busy",
+            request_id: "x",
+          }),
+        });
+      }
+      return route.continue();
+    });
+
+    await askAbout(page, CRYPTO_QUESTION);
+    await expect(page.getByText("Couldn't send your question. Try again.")).toBeVisible();
+    await expect(questionBox(page)).toHaveValue(CRYPTO_QUESTION);
+
+    await askButton(page).click();
+    await expect(page.getByText("Your last question is still being checked.")).toBeVisible();
+    await expect(page.getByText("Server words that must not show")).toHaveCount(0);
+    await expect(page.getByText("Neither must these")).toHaveCount(0);
+    await expect(questionBox(page)).toHaveValue(CRYPTO_QUESTION);
+
+    await askButton(page).click();
+    await expect(answerTo(page, CRYPTO_QUESTION)).toBeVisible();
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+
+    await askAbout(page, "Is there a late fee?");
+    await expect(answerTo(page, "Is there a late fee?")).toBeVisible();
+    expect(keys).toHaveLength(4);
+    expect(keys[3]).toBeTruthy();
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+
+  test("the limit of questions is named", async ({ page }) => {
+    await finishedRun(page);
+    await page.route("**/api/runs/*/questions", (route) =>
+      route.request().method() !== "POST"
+        ? route.continue()
+        : route.fulfill({
+            status: 409,
+            contentType: "application/problem+json",
+            body: JSON.stringify({
+              type: "about:blank",
+              title: "Conflict",
+              status: 409,
+              code: "question_limit",
+              request_id: "x",
+            }),
+          }),
+    );
+    await askAbout(page, CRYPTO_QUESTION);
+    await expect(page.getByText("That's the limit of questions for this search.")).toBeVisible();
+  });
+});
+
+test("journey: axe clean with an answer and its source open", async ({ page }, testInfo) => {
+  const blocking = async () => {
+    const results = await new AxeBuilder({ page }).analyze();
+    return results.violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    );
+  };
+  const fitsScreen = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    );
+
+  await finishedRun(page);
+  expect(await blocking()).toEqual([]);
+
+  await askAbout(page, PENALTY_QUESTION);
+  const answer = answerTo(page, PENALTY_QUESTION);
+  await answer.locator("[data-claim-kind=term] > button").click();
+  await expect(answer.locator("mark")).toBeVisible();
+  expect(await blocking()).toEqual([]);
+  expect(await fitsScreen()).toBe(true);
+
+  await askAbout(page, CRYPTO_QUESTION);
+  await expect(answerTo(page, CRYPTO_QUESTION).getByText("The documents don't say.")).toBeVisible();
+  expect(await blocking()).toEqual([]);
+  expect(await fitsScreen()).toBe(true);
+
+  await answer.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("answer-open.png"), fullPage: true });
+});

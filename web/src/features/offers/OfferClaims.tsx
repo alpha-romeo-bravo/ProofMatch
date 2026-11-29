@@ -53,6 +53,38 @@ function ClaimItem({
 }
 
 /**
+ * Claims as a list, each opening its source. Which source is open belongs to
+ * the caller, so several lists can share one: only one is open at a time.
+ */
+export function ClaimList({
+  runId,
+  claims,
+  openId,
+  onOpenChange,
+}: {
+  runId: string;
+  claims: readonly VerifiedClaimOut[];
+  openId: string | null;
+  onOpenChange: (claimId: string | null) => void;
+}) {
+  const id = useId();
+  return (
+    <ul className="flex flex-col">
+      {claims.map((claim) => (
+        <ClaimItem
+          key={claim.claim_id}
+          claim={claim}
+          runId={runId}
+          open={openId === claim.claim_id}
+          onToggle={() => onOpenChange(openId === claim.claim_id ? null : claim.claim_id)}
+          panelId={`${id}-${claim.claim_id}`}
+        />
+      ))}
+    </ul>
+  );
+}
+
+/**
  * What stands behind an offer: why it fits, the terms checked against the
  * lender's own documents, and the facts it states. Each claim opens its source;
  * one source is open at a time.
@@ -66,22 +98,14 @@ export function OfferClaims({
   claims: readonly VerifiedClaimOut[];
   removed: number;
 }) {
-  const id = useId();
   const [openId, setOpenId] = useState<string | null>(null);
 
   const rationale = claims.filter((claim) => claim.kind === "rationale");
   const terms = claims.filter((claim) => claim.kind === "term");
   const facts = claims.filter((claim) => claim.kind === "fact");
 
-  const item = (claim: VerifiedClaimOut) => (
-    <ClaimItem
-      key={claim.claim_id}
-      claim={claim}
-      runId={runId}
-      open={openId === claim.claim_id}
-      onToggle={() => setOpenId((current) => (current === claim.claim_id ? null : claim.claim_id))}
-      panelId={`${id}-${claim.claim_id}`}
-    />
+  const list = (group: readonly VerifiedClaimOut[]) => (
+    <ClaimList runId={runId} claims={group} openId={openId} onOpenChange={setOpenId} />
   );
 
   return (
@@ -89,14 +113,14 @@ export function OfferClaims({
       {rationale.length > 0 ? (
         <section className="flex flex-col gap-1">
           <h3 className="text-sm text-muted">Why this fits</h3>
-          <ul className="flex flex-col">{rationale.map(item)}</ul>
+          {list(rationale)}
         </section>
       ) : null}
 
       {terms.length > 0 ? (
         <section className="flex flex-col gap-1">
           <h3 className="text-sm text-muted">Terms</h3>
-          <ul className="flex flex-col">{terms.map(item)}</ul>
+          {list(terms)}
         </section>
       ) : null}
 
@@ -105,7 +129,7 @@ export function OfferClaims({
           <summary className="flex min-h-11 cursor-pointer items-center text-sm text-muted">
             Checked facts
           </summary>
-          <ul className="flex flex-col">{facts.map(item)}</ul>
+          {list(facts)}
         </details>
       ) : null}
 

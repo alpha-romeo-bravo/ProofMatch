@@ -104,4 +104,13 @@ test("drill @model-off: every field is asked, then offers come with standard exp
   for (let index = 0; index < (await cards.count()); index += 1) {
     await expect(cards.nth(index).locator('[data-claim-kind="rationale"]')).toHaveCount(1);
   }
+
+  // The model is off for follow-up questions too: the answer is a fixed sentence, not an error.
+  await page
+    .getByPlaceholder("Ask about these offers…")
+    .fill("Is there a penalty if I repay early?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByText("I couldn't verify an answer to that.")).toBeVisible({
+    timeout: 60_000,
+  });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { AskQuestion } from "@/features/followup/AskQuestion";
 import { OfferCard } from "@/features/offers/OfferCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -75,6 +76,9 @@ export function RunView({
   const waiting = state.status === "NEEDS_INPUT" && state.questions !== null;
   const removedText = redactionText(state.redaction);
   const degraded = degradedLines(state.degradedReasons);
+  const askable =
+    (state.status === "COMPLETED" || state.status === "COMPLETED_DEGRADED") &&
+    state.offers.length > 0;
 
   return (
     <main id="main" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8">
@@ -180,6 +184,8 @@ export function RunView({
       ) : !finished && !waiting ? (
         <SkeletonCards />
       ) : null}
+
+      {askable ? <AskQuestion runId={runId} /> : null}
     </main>
   );
 }
