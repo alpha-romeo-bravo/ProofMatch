@@ -59,18 +59,24 @@ async def run_to_end(
     *,
     stop_at: set[str] = TERMINAL,
     wait_s: float = 15,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Create a run and poll until its status is in ``stop_at``; return its snapshot."""
-    async with stack.client() as client:
-        created = await client.post("/v1/runs", json=body, headers={"Idempotency-Key": key})
-        assert created.status_code == 202
-        run_id = created.json()["run_id"]
-        async with asyncio.timeout(wait_s):
-            while True:
-                snapshot: dict[str, Any] = (await client.get(f"/v1/runs/{run_id}")).json()
-                if snapshot["status"] in stop_at:
-                    return snapshot
-                await asyncio.sleep(0.02)
+    """Create a run and poll until its status is in ``stop_at``; return its snapshot.
+
+    Pass ``client`` to keep the session that owns the run, for example to ask it questions.
+    """
+    if client is None:
+        async with stack.client() as own:
+            return await run_to_end(stack, body, key, stop_at=stop_at, wait_s=wait_s, client=own)
+    created = await client.post("/v1/runs", json=body, headers={"Idempotency-Key": key})
+    assert created.status_code == 202
+    run_id = created.json()["run_id"]
+    async with asyncio.timeout(wait_s):
+        while True:
+            snapshot: dict[str, Any] = (await client.get(f"/v1/runs/{run_id}")).json()
+            if snapshot["status"] in stop_at:
+                return snapshot
+            await asyncio.sleep(0.02)
 
 
 def events_of(snapshot: dict[str, Any], event_type: str) -> list[dict[str, Any]]:

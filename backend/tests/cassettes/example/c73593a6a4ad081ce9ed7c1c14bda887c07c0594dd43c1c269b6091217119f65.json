@@ -305,7 +305,7 @@
         "value": null
       },
       "purpose": {
-        "evidence": "pay off two cards",
+        "evidence": "to pay off two cards",
         "value": "debt_consolidation"
       },
       "state": {
@@ -315,6 +315,6 @@
     },
     "input_tokens": 547,
     "model": "gemini-3.5-flash-lite",
-    "output_tokens": 282
+    "output_tokens": 283
   }
 }
