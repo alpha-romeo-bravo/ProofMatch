@@ -48,17 +48,18 @@ async def test_the_recorded_example_run_replays_offline(build_stack: Callable[..
         answered = first.json()
         assert first.status_code == 200, STALE
         assert answered["status"] == "answered", STALE
-        assert answered["claims"], STALE
-        assert {claim["kind"] for claim in answered["claims"]} <= {"term", "fact"}
-        evidence = await client.get(
-            f"/v1/runs/{run_id}/claims/{answered['claims'][0]['claim_id']}/evidence"
-        )
+        groups = answered["offers"]
+        assert len(groups) >= 1, STALE
+        assert all(len(group["claims"]) >= 1 for group in groups), STALE
+        shown = [claim for group in groups for claim in group["claims"]]
+        assert {claim["kind"] for claim in shown} <= {"term", "fact"}
+        evidence = await client.get(f"/v1/runs/{run_id}/claims/{shown[0]['claim_id']}/evidence")
         assert evidence.status_code == 200
         declined = second.json()
         assert second.status_code == 200, STALE
         assert declined["status"] == "not_found", STALE
         assert declined["message"] == DECLINE_NOT_FOUND == "The documents don't say."
-        assert declined["claims"] == []
+        assert declined["offers"] == []
 
     # A request with no cassette makes the model unavailable: the run would ask questions or
     # finish degraded.

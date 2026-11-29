@@ -778,7 +778,6 @@ JUDGE_FAILURES: list[Any] = [
     pytest.param(LLMUnavailable("down", retryable=True), id="unavailable"),
     pytest.param(LLMRefused("no"), id="refused"),
     pytest.param(LLMTruncated("cut"), id="truncated"),
-    pytest.param(DailyCapReached("used up"), id="daily_cap"),
     pytest.param({"verdicts": "supported"}, id="garbage"),
     pytest.param({}, id="empty"),
     pytest.param({"verdicts": []}, id="no_verdicts"),
@@ -840,6 +839,73 @@ async def test_a_judge_that_fails_for_one_offer_leaves_the_other_alone() -> None
     assert outcome.status is FollowUpStatus.ANSWERED
     assert texts(outcome) == [first_sentence(2, 1)]
     assert reasons(outcome) == [(quote_id(1), "term", "judge_unavailable")]
+
+
+async def test_a_judge_stopped_by_the_daily_cap_says_so() -> None:
+    model = Model(*answer_from_first_passage(), judge=lambda _r: DailyCapReached("used up"))
+
+    outcome = await ask(model)
+
+    assert outcome.status is FollowUpStatus.UNVERIFIED
+    assert outcome.reason is UnverifiedReason.DAILY_CAP_REACHED
+    assert reasons(outcome) == [(quote_id(1), "term", "judge_unavailable")]
+
+
+async def test_a_stop_of_one_judge_is_preferred_to_an_unusable_answer_of_another() -> None:
+    def judge(request: StructuredRequest) -> Mapping[str, Any] | Exception | None:
+        if "product 1" in request.untrusted[0].text:
+            return {"verdicts": []}
+        return DailyCapReached("used up")
+
+    model = Model(
+        search_turn("early", "o1"),
+        search_turn("early", "o2"),
+        submit(
+            claims=[
+                term_claim("o1", first_sentence(1, 1), "c1"),
+                term_claim("o2", first_sentence(2, 1), "c4"),
+            ]
+        ),
+        judge=judge,
+    )
+
+    outcome = await ask(model)
+
+    assert outcome.reason is UnverifiedReason.DAILY_CAP_REACHED
+    assert outcome.claims == []
+
+
+async def test_a_judge_that_breaks_unexpectedly_leaves_no_other_judge_running(
+    log_capture: LogCapture,
+) -> None:
+    class Breaking(Model):
+        async def generate(self, request: StructuredRequest) -> StructuredResult:
+            if request.purpose == "judge" and "product 1" in request.untrusted[0].text:
+                raise ZeroDivisionError("a bug in a judge")
+            if request.purpose == "judge":
+                await asyncio.sleep(0.05)
+            return await super().generate(request)
+
+    model = Breaking(
+        search_turn("early", "o1"),
+        search_turn("early", "o2"),
+        submit(
+            claims=[
+                term_claim("o1", first_sentence(1, 1), "c1"),
+                term_claim("o2", first_sentence(2, 1), "c4"),
+            ]
+        ),
+    )
+    before = asyncio.all_tasks()
+
+    outcome = await ask(model)
+
+    assert [t for t in asyncio.all_tasks() - before if not t.done()] == []
+    assert outcome.status is FollowUpStatus.ANSWERED
+    assert texts(outcome) == [first_sentence(2, 1)]
+    assert reasons(outcome) == [(quote_id(1), "term", "judge_unavailable")]
+    assert "ZeroDivisionError" in log_capture.text
+    assert "a bug in a judge" not in log_capture.text
 
 
 async def test_the_judge_calls_run_at_the_same_time() -> None:
@@ -1094,7 +1160,7 @@ async def test_each_call_gets_the_time_left_when_that_is_less_than_its_own_limit
     assert outcome.status is FollowUpStatus.ANSWERED
 
 
-async def test_a_judge_that_cannot_start_in_time_counts_as_unavailable(
+async def test_a_judge_that_cannot_start_in_time_ends_for_the_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
@@ -1107,7 +1173,7 @@ async def test_a_judge_that_cannot_start_in_time_counts_as_unavailable(
     outcome = await ask(model, deadline_s=20.0)
 
     assert model.judges == []
-    assert outcome.reason is UnverifiedReason.JUDGE_UNAVAILABLE
+    assert outcome.reason is UnverifiedReason.DEADLINE
     assert reasons(outcome) == [(quote_id(1), "term", "judge_unavailable")]
 
 

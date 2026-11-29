@@ -20,4 +20,5 @@ export type RankingEvidence = Schemas["RankingEvidence"];
 export type SimulationEvidence = Schemas["SimulationEvidence"];
 export type Evidence = FieldEvidence | PassageEvidence | RankingEvidence | SimulationEvidence;
 export type QuestionAnswer = Schemas["QuestionAnswer"];
+export type FollowUpOfferClaims = Schemas["FollowUpOfferClaims"];
 export type QuestionList = Schemas["QuestionList"];

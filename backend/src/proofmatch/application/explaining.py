@@ -470,7 +470,9 @@ class Explainer:
                 continue
             for claim in draft.term_claims:
                 chunk_id = by_ref.get(short_name(PASSAGE_REF, claim.passage))
-                if chunk_id is None:
+                # The judge is shown only this offer's passages, so a claim may cite only those,
+                # even when another offer is of the same product version.
+                if chunk_id is None or chunk_id not in {p.chunk_id for p in found}:
                     plan.terms.append(
                         BlockedClaim(offer.quote_id, "term", BlockReason.BAD_REFERENCE)
                     )

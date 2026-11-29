@@ -25,7 +25,7 @@ COLUMNS = {
     "created_at": "timestamp with time zone",
     "completed_at": "timestamp with time zone",
 }
-EMPTY_ANSWER = '{"claims": [], "removed": 0}'
+EMPTY_ANSWER = '{"offers": [], "removed": 0}'
 
 
 async def make_run(session: AsyncSession) -> uuid.UUID:

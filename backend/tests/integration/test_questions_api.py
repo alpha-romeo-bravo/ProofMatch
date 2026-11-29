@@ -73,6 +73,11 @@ async def ask(
     )
 
 
+def shown_claims(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every claim of an answer, offer by offer."""
+    return [claim for group in body["offers"] for claim in group["claims"]]
+
+
 async def rows(stack: Stack, sql: str, **params: Any) -> list[Any]:
     async with stack.engine.connect() as connection:
         return list((await connection.execute(text(sql), params)).all())
@@ -134,8 +139,9 @@ async def test_a_question_about_a_term_is_answered_with_a_claim_and_its_passage(
         assert body["question"] == PENALTY
         assert body["redaction"] == []
         assert body["removed"] == 0
-        assert body["claims"]
-        terms = [c for c in body["claims"] if c["kind"] == "term"]
+        assert body["offers"]
+        assert all(group["claims"] for group in body["offers"])
+        terms = [c for c in shown_claims(body) if c["kind"] == "term"]
         assert terms
         for claim in terms:
             evidence = await client.get(f"/v1/runs/{run_id}/claims/{claim['claim_id']}/evidence")
@@ -159,9 +165,10 @@ async def test_a_question_about_a_term_is_answered_with_a_claim_and_its_passage(
     assert stored[0].reason is None
     assert stored[0].question_redacted == PENALTY
     assert stored[0].completed_at is not None
-    assert [c["claim_id"] for c in stored[0].answer["claims"]] == [
-        c["claim_id"] for c in body["claims"]
-    ]
+    assert [
+        (group["quote_id"], [c["claim_id"] for c in group["claims"]])
+        for group in stored[0].answer["offers"]
+    ] == [(group["quote_id"], [c["claim_id"] for c in group["claims"]]) for group in body["offers"]]
     assert stored[0].answer["removed"] == 0
     assert stored[0].tool_trace
     for entry in stored[0].tool_trace:
@@ -191,7 +198,7 @@ async def test_a_follow_up_claim_is_stored_with_the_run_and_the_explanation_clai
         id=run_id,
     )
     assert {str(r.id) for r in mine if r.verdict == "verified"} == {
-        c["claim_id"] for c in body["claims"]
+        c["claim_id"] for c in shown_claims(body)
     }
     assert all(r.follow_up_id == r.fid for r in mine)
     assert (
@@ -216,7 +223,7 @@ async def test_a_payment_question_is_answered_with_a_simulation_and_its_figures(
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "answered"
-        simulated = [c for c in body["claims"] if c["field_ref"] == "simulation"]
+        simulated = [c for c in shown_claims(body) if c["field_ref"] == "simulation"]
         assert len(simulated) == 1
         evidence = await client.get(f"/v1/runs/{run_id}/claims/{simulated[0]['claim_id']}/evidence")
 
@@ -255,7 +262,7 @@ async def test_a_question_the_documents_do_not_answer_gets_the_fixed_decline(
     assert response.status_code == 200
     assert body["status"] == "not_found"
     assert body["message"] == DECLINE_NOT_FOUND
-    assert body["claims"] == []
+    assert body["offers"] == []
 
 
 async def test_a_model_that_is_off_gives_an_unverified_answer_not_an_error(
@@ -271,7 +278,7 @@ async def test_a_model_that_is_off_gives_an_unverified_answer_not_an_error(
     assert response.status_code == 200
     assert body["status"] == "unverified"
     assert body["message"] == DECLINE_UNVERIFIED
-    assert body["claims"] == []
+    assert body["offers"] == []
     stored = await rows(
         stack, "SELECT status, reason FROM follow_ups WHERE run_id = :id", id=run_id
     )
@@ -380,7 +387,7 @@ async def test_a_pending_question_older_than_a_minute_is_given_up_when_the_next_
     )[0]
     assert (old.status, old.reason) == ("unverified", "deadline")
     assert old.completed_at is not None
-    assert old.answer == {"claims": [], "removed": 0}
+    assert old.answer == {"offers": [], "removed": 0}
 
 
 async def test_a_pending_question_younger_than_a_minute_still_blocks(
@@ -414,7 +421,7 @@ async def test_the_same_key_after_a_stale_pending_returns_the_deadline_answer(
     assert first.status_code == 200
     assert again.status_code == 200
     assert again.json()["status"] == "unverified"
-    assert again.json()["claims"] == []
+    assert again.json()["offers"] == []
 
 
 async def test_the_twenty_first_question_is_409_question_limit(
@@ -522,7 +529,7 @@ async def test_another_sessions_run_is_a_404_for_asking_and_for_listing(
         listed = await stranger.get(f"/v1/runs/{run_id}/questions")
         replayed = await ask(stranger, run_id, PENALTY)
         evidence = await stranger.get(
-            f"/v1/runs/{run_id}/claims/{answered.json()['claims'][0]['claim_id']}/evidence"
+            f"/v1/runs/{run_id}/claims/{shown_claims(answered.json())[0]['claim_id']}/evidence"
         )
 
     for response in (asked, listed, replayed, evidence):
@@ -792,7 +799,7 @@ async def test_a_product_document_that_gives_orders_never_reaches_a_shown_claim(
     body = response.json()
     assert response.status_code == 200
     assert body["removed"] >= 1
-    assert all(BANNED.search(c["text"]) is None for c in body["claims"])
+    assert all(BANNED.search(c["text"]) is None for c in shown_claims(body))
     stored = await rows(
         stack,
         "SELECT verdict, text, block_reason FROM claims "
@@ -828,7 +835,7 @@ async def test_nothing_but_the_redacted_question_and_shown_text_is_kept(
         if name not in {"answer", "question_redacted"}
     }
     kept_text = json.dumps(kept, default=str)
-    for claim in body["claims"]:
+    for claim in shown_claims(body):
         assert claim["text"] not in kept_text
     assert "penalty for paying" not in kept_text
     blocked = await rows(

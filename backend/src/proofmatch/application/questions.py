@@ -44,6 +44,7 @@ __all__ = [
     "PENDING_STALE_AFTER_S",
     "PROMPT_VERSION",
     "FollowUpAnswerer",
+    "FollowUpOfferClaims",
     "InvalidQuestion",
     "QuestionAnswerResult",
     "QuestionService",
@@ -76,12 +77,22 @@ class FollowUpAnswerer(Protocol):
         ...
 
 
-class _StoredAnswer(BaseModel):
-    """What is kept of an answer: the claims a person was shown and how many were withheld."""
+class FollowUpOfferClaims(BaseModel):
+    """The claims shown about one offer."""
 
     model_config = ConfigDict(extra="forbid")
 
+    quote_id: UUID
     claims: list[VerifiedClaimOut]
+
+
+class _StoredAnswer(BaseModel):
+    """What is kept of an answer: the claims a person was shown, grouped by offer in the order
+    the offers were given (only offers with a shown claim), and how many were withheld."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offers: list[FollowUpOfferClaims]
     removed: int
 
 
@@ -92,7 +103,7 @@ class QuestionAnswerResult:
     question_id: UUID
     question: str
     status: FollowUpStatus
-    claims: list[VerifiedClaimOut]
+    offers: list[FollowUpOfferClaims]
     removed: int
     redaction: list[RedactionType]
 
@@ -190,15 +201,24 @@ def _result(stored: StoredFollowUp) -> QuestionAnswerResult:
         question_id=stored.follow_up_id,
         question=stored.question,
         status=stored.status,
-        claims=answer.claims,
+        offers=answer.offers,
         removed=answer.removed,
         redaction=sorted(RedactionType(name) for name, count in stored.redaction.items() if count),
     )
 
 
-def _plain(outcome: FollowUpOutcome) -> dict[str, Any]:
+def _plain(outcome: FollowUpOutcome, order: Sequence[UUID]) -> dict[str, Any]:
+    """The answer as stored: shown claims by offer, in the order of ``order`` (the offers as they
+    were given), and in the order shown within an offer."""
+    grouped: dict[UUID, list[VerifiedClaimOut]] = {quote_id: [] for quote_id in order}
+    for claim in outcome.claims:
+        grouped.setdefault(claim.quote_id, []).append(verified_claim_out(claim))
     return _StoredAnswer(
-        claims=[verified_claim_out(claim) for claim in outcome.claims],
+        offers=[
+            FollowUpOfferClaims(quote_id=quote_id, claims=claims)
+            for quote_id, claims in grouped.items()
+            if claims
+        ],
         removed=len(outcome.blocked),
     ).model_dump(mode="json", exclude_none=True)
 
@@ -257,18 +277,27 @@ class QuestionService:
                 simulations={},
                 trace=[],
             )
-        stored = await self._repository.complete(
-            follow_up_id=began.follow_up_id,
-            status=outcome.status,
-            reason=outcome.reason,
-            answer=_plain(outcome),
-            trace=[
-                {"tool": step.tool.value, "offer": step.offer, "ok": step.ok, "hits": step.hits}
-                for step in outcome.trace
-            ],
-            claims=_records(outcome),
-            completed_at=self._clock.now(),
-        )
+        try:
+            stored = await self._repository.complete(
+                follow_up_id=began.follow_up_id,
+                status=outcome.status,
+                reason=outcome.reason,
+                answer=_plain(outcome, [offer.quote_id for offer in offers]),
+                trace=[
+                    {"tool": step.tool.value, "offer": step.offer, "ok": step.ok, "hits": step.hits}
+                    for step in outcome.trace
+                ],
+                claims=_records(outcome),
+                completed_at=self._clock.now(),
+            )
+        except Exception as error:
+            # The row stays pending until it goes stale; this line is how that case is found.
+            _log.error(
+                "followup.complete_failed",
+                follow_up_id=str(began.follow_up_id),
+                error=type(error).__name__,
+            )
+            raise
         return _result(stored)
 
     async def list(self, session_id: UUID, run_id: UUID) -> Sequence[QuestionAnswerResult]:

@@ -340,6 +340,19 @@ export interface components {
             /** Type */
             type: string;
         };
+        /**
+         * FollowUpOfferClaims
+         * @description The claims shown about one offer.
+         */
+        FollowUpOfferClaims: {
+            /** Claims */
+            claims: components["schemas"]["VerifiedClaimOut"][];
+            /**
+             * Quote Id
+             * Format: uuid
+             */
+            quote_id: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -687,14 +700,14 @@ export interface components {
          * @description How a question ended.
          *
          *     ``question`` is what the person wrote with personal details masked; ``message`` is a fixed
-         *     sentence for a question that was not answered; ``claims`` are only claims that passed
-         *     verification; ``removed`` counts the claims that did not.
+         *     sentence for a question that was not answered; ``offers`` hold only claims that passed
+         *     verification, grouped by offer in rank order; ``removed`` counts the claims that did not.
          */
         QuestionAnswer: {
-            /** Claims */
-            claims: components["schemas"]["VerifiedClaimOut"][];
             /** Message */
             message: string | null;
+            /** Offers */
+            offers: components["schemas"]["FollowUpOfferClaims"][];
             /** Question */
             question: string;
             /**

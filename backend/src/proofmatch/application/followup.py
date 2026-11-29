@@ -338,6 +338,10 @@ class _Question:
     calls: int = 0
 
 
+#: The stops that a judge call reports as they are; any other failure is "judge unavailable".
+_JUDGE_STOPS: Final = frozenset({UnverifiedReason.DAILY_CAP_REACHED, UnverifiedReason.DEADLINE})
+
+
 class _Stop(Exception):
     """The loop ends without an answer, for ``reason``."""
 
@@ -761,8 +765,14 @@ class FollowUpAgent:
                 for offer in waiting
             )
         )
-        verdicts = {offer.quote_id: answer for offer, answer in zip(waiting, answers, strict=True)}
-        failed = any(answer is None for answer in answers)
+        verdicts = {
+            offer.quote_id: found for offer, (found, _) in zip(waiting, answers, strict=True)
+        }
+        # A judge that was stopped says why; an answer that could not be used says only that.
+        stopped = next((why for _, why in answers if why is not None), None)
+        if stopped is not None:
+            return verdicts, stopped
+        failed = any(found is None for found, _ in answers)
         return verdicts, UnverifiedReason.JUDGE_UNAVAILABLE if failed else None
 
     async def _judge(
@@ -771,9 +781,13 @@ class FollowUpAgent:
         question: _Question,
         offer: FollowUpOffer,
         pending: Sequence[PendingClaim],
-    ) -> list[Verdict] | None:
+    ) -> tuple[list[Verdict] | None, UnverifiedReason | None]:
         """One verdict for each pending claim of the offer, in order, or ``None`` when the judge
-        could not be used (any error, timeout or answer that breaks its rules)."""
+        could not be used (any error, timeout or answer that breaks its rules).
+
+        The second part is why the call was stopped when that was the daily cap or the deadline.
+        Nothing escapes: a failure of one judge must not leave the others running.
+        """
         passages = [
             JudgePassage(p.chunk_id, p.content)
             for p in question.passages.values()
@@ -787,12 +801,16 @@ class FollowUpAgent:
                     run_id, pending, passages, model=self._judge_model, timeout_s=timeout_s
                 ),
             )
-        except _Stop:
-            return None
-        verdicts = parse_verdicts(result.data, len(pending), len(passages))
+            verdicts = parse_verdicts(result.data, len(pending), len(passages))
+        except _Stop as stop:
+            # A broken or unreachable model is "judge unavailable"; the cap and the clock are not.
+            return None, stop.reason if stop.reason in _JUDGE_STOPS else None
+        except Exception as error:
+            _log.warning("followup.judge_failed", error=type(error).__name__)
+            return None, None
         if verdicts is None:
             _log.warning("followup.schema_violation", stage="judge")
-        return verdicts
+        return verdicts, None
 
     # -- the end ----------------------------------------------------------------------------
 

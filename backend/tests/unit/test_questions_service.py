@@ -44,6 +44,7 @@ from proofmatch.domain.followup import (
 from proofmatch.domain.loan_math import price_loan
 from proofmatch.domain.redaction import RedactionType
 from proofmatch.domain.verifier import BlockedClaim, BlockReason
+from tests.conftest import LogCapture
 from tests.fakes import ManualClock
 
 pytestmark = pytest.mark.anyio
@@ -73,7 +74,7 @@ def stored(
     status: FollowUpStatus = FollowUpStatus.NOT_FOUND,
     reason: UnverifiedReason | None = None,
     *,
-    claims: Sequence[Mapping[str, Any]] = (),
+    offers: Sequence[Mapping[str, Any]] = (),
     removed: int = 0,
     question: str = "an earlier question",
     redaction: Mapping[str, int] | None = None,
@@ -83,7 +84,7 @@ def stored(
         question=question,
         status=status,
         reason=reason,
-        answer={"claims": list(claims), "removed": removed},
+        answer={"offers": list(offers), "removed": removed},
         redaction=dict(redaction or {}),
     )
 
@@ -162,7 +163,7 @@ async def test_an_answer_is_stored_after_the_agent_ran_and_returned() -> None:
     result = await ask(service, "Is there a penalty for paying early?")
 
     assert result.status is FollowUpStatus.NOT_FOUND
-    assert result.claims == []
+    assert result.offers == []
     assert result.removed == 0
     assert result.question == "Is there a penalty for paying early?"
     assert result.question_id == uuid.UUID(int=77)
@@ -266,16 +267,21 @@ async def test_the_repository_is_given_the_key_the_run_and_the_time() -> None:
 
 
 async def test_a_replay_returns_the_stored_answer_without_asking_the_agent() -> None:
-    claims = [
+    offers = [
         {
-            "claim_id": str(uuid.uuid4()),
-            "kind": "fact",
-            "text": "The APR is 15.00%.",
-            "field_ref": "quote.apr",
+            "quote_id": str(uuid.UUID(int=2)),
+            "claims": [
+                {
+                    "claim_id": str(uuid.uuid4()),
+                    "kind": "fact",
+                    "text": "The APR is 15.00%.",
+                    "field_ref": "quote.apr",
+                }
+            ],
         }
     ]
     repository = FakeRepository(
-        Replayed(stored(FollowUpStatus.ANSWERED, claims=claims, removed=2, question="Was?"))
+        Replayed(stored(FollowUpStatus.ANSWERED, offers=offers, removed=2, question="Was?"))
     )
     agent = FakeAgent(not_found_outcome())
 
@@ -284,7 +290,8 @@ async def test_a_replay_returns_the_stored_answer_without_asking_the_agent() -> 
     assert agent.calls == []
     assert repository.completed == []
     assert result.status is FollowUpStatus.ANSWERED
-    assert [c.text for c in result.claims] == ["The APR is 15.00%."]
+    assert [o.quote_id for o in result.offers] == [uuid.UUID(int=2)]
+    assert [c.text for o in result.offers for c in o.claims] == ["The APR is 15.00%."]
     assert result.removed == 2
     assert result.question == "Was?"
 
@@ -331,13 +338,32 @@ async def test_an_exception_from_the_agent_is_an_unverified_answer_not_an_error(
     result = await ask(build(repository, FakeAgent(RuntimeError("boom"))), "Is there a fee?")
 
     assert result.status is FollowUpStatus.UNVERIFIED
-    assert result.claims == []
+    assert result.offers == []
     completed = repository.completed[0]
     assert completed["status"] is FollowUpStatus.UNVERIFIED
     assert completed["reason"] is UnverifiedReason.MODEL_UNAVAILABLE
     assert completed["claims"] == []
     assert completed["trace"] == []
-    assert completed["answer"] == {"claims": [], "removed": 0}
+    assert completed["answer"] == {"offers": [], "removed": 0}
+
+
+async def test_a_failed_completion_is_logged_with_the_id_and_the_error_class_only(
+    log_capture: LogCapture,
+) -> None:
+    class Failing(FakeRepository):
+        async def complete(self, **arguments: Any) -> StoredFollowUp:
+            raise ConnectionError("the database said: phone 415-555-0134")
+
+    repository = Failing()
+
+    with pytest.raises(ConnectionError):
+        await ask(build(repository, FakeAgent(not_found_outcome())), "Is there a fee?")
+
+    (record,) = [r for r in log_capture.records if r["event"] == "followup.complete_failed"]
+    assert record["follow_up_id"] == str(uuid.UUID(int=77))
+    assert record["error"] == "ConnectionError"
+    assert "Is there a fee?" not in log_capture.text
+    assert "415-555-0134" not in log_capture.text
 
 
 async def test_shown_claims_are_stored_with_their_text_and_blocked_ones_without() -> None:
@@ -389,10 +415,53 @@ async def test_shown_claims_are_stored_with_their_text_and_blocked_ones_without(
     assert records[2].block_reason == "not_grounded"
     assert records[2].field_ref is None
     assert result.removed == 1
-    assert [c.claim_id for c in result.claims] == [str(fact.claim_id), str(simulated.claim_id)]
+    assert [o.quote_id for o in result.offers] == [quote_id]
+    assert [c.claim_id for o in result.offers for c in o.claims] == [
+        str(fact.claim_id),
+        str(simulated.claim_id),
+    ]
     stored_answer = repository.completed[0]["answer"]
     assert stored_answer["removed"] == 1
-    assert [c["text"] for c in stored_answer["claims"]] == [fact.text, simulated.text]
+    assert [o["quote_id"] for o in stored_answer["offers"]] == [str(quote_id)]
+    assert [c["text"] for o in stored_answer["offers"] for c in o["claims"]] == [
+        fact.text,
+        simulated.text,
+    ]
+
+
+async def test_claims_are_grouped_by_offer_in_the_order_the_offers_were_given() -> None:
+    def facts_of(n: int) -> OfferFacts:
+        return OfferFacts(
+            quote_id=uuid.UUID(int=n),
+            figures=FIGURES,
+            prepayment_penalty=False,
+            late_fee_cents=2500,
+        )
+
+    first, second = fact_claims(facts_of(1)), fact_claims(facts_of(2))
+    # Shown out of rank order: the second offer's claim comes first, and the first offer has two.
+    shown = [second[0], first[1], first[0]]
+    outcome = FollowUpOutcome(
+        status=FollowUpStatus.ANSWERED,
+        reason=None,
+        claims=shown,
+        blocked=[],
+        simulations={},
+        trace=[],
+    )
+    repository = FakeRepository()
+
+    result = await ask(build(repository, FakeAgent(outcome)), "Any fees?")
+
+    assert [o.quote_id for o in result.offers] == [uuid.UUID(int=1), uuid.UUID(int=2)]
+    assert [[c.claim_id for c in o.claims] for o in result.offers] == [
+        [str(first[1].claim_id), str(first[0].claim_id)],
+        [str(second[0].claim_id)],
+    ]
+    assert [o["quote_id"] for o in repository.completed[0]["answer"]["offers"]] == [
+        str(uuid.UUID(int=1)),
+        str(uuid.UUID(int=2)),
+    ]
 
 
 async def test_what_the_repository_finally_holds_is_what_is_returned() -> None:

@@ -17,7 +17,11 @@ from proofmatch.application.ports import (
     RunNotAnswerable,
     RunNotFound,
 )
-from proofmatch.application.questions import InvalidQuestion, QuestionAnswerResult
+from proofmatch.application.questions import (
+    FollowUpOfferClaims,
+    InvalidQuestion,
+    QuestionAnswerResult,
+)
 from proofmatch.application.runs import IdempotencyKeyInvalid, IdempotencyKeyMissing
 from proofmatch.config.settings import Settings
 from proofmatch.domain.followup import (
@@ -36,12 +40,13 @@ FIRST_ASK = "ask-0001"
 HEADERS = {"Idempotency-Key": FIRST_ASK}
 URL = f"/v1/runs/{RUN}/questions"
 CLAIM_ID = uuid.uuid4()
+QUOTE_ID = uuid.uuid4()
 
 
 def result(
     status: FollowUpStatus = FollowUpStatus.ANSWERED,
     *,
-    claims: list[VerifiedClaimOut] | None = None,
+    offers: list[FollowUpOfferClaims] | None = None,
     removed: int = 0,
     redaction: list[RedactionType] | None = None,
     question: str = "Is there a penalty?",
@@ -50,9 +55,14 @@ def result(
         question_id=uuid.UUID(int=5),
         question=question,
         status=status,
-        claims=[VerifiedClaimOut(claim_id=str(CLAIM_ID), kind="fact", text="A sentence.")]
-        if claims is None
-        else claims,
+        offers=[
+            FollowUpOfferClaims(
+                quote_id=QUOTE_ID,
+                claims=[VerifiedClaimOut(claim_id=str(CLAIM_ID), kind="fact", text="A sentence.")],
+            )
+        ]
+        if offers is None
+        else offers,
         removed=removed,
         redaction=redaction or [],
     )
@@ -116,13 +126,18 @@ async def test_an_answered_question_is_a_200_with_its_claims(stack: Stack) -> No
         "question": "Is there a penalty?",
         "status": "answered",
         "message": None,
-        "claims": [
+        "offers": [
             {
-                "claim_id": str(CLAIM_ID),
-                "kind": "fact",
-                "text": "A sentence.",
-                "field_ref": None,
-                "chunk_id": None,
+                "quote_id": str(QUOTE_ID),
+                "claims": [
+                    {
+                        "claim_id": str(CLAIM_ID),
+                        "kind": "fact",
+                        "text": "A sentence.",
+                        "field_ref": None,
+                        "chunk_id": None,
+                    }
+                ],
             }
         ],
         "removed": 0,
@@ -142,7 +157,7 @@ async def test_an_answered_question_is_a_200_with_its_claims(stack: Stack) -> No
 async def test_the_message_is_the_fixed_decline_for_the_status(
     stack: Stack, status: FollowUpStatus, message: str | None
 ) -> None:
-    stack.service.outcome = result(status, claims=[])
+    stack.service.outcome = result(status, offers=[])
 
     body = (await stack.post({"question": "Anything?"})).json()
 
@@ -215,8 +230,8 @@ async def test_a_run_id_that_is_not_a_uuid_is_422(stack: Stack) -> None:
 
 async def test_the_list_is_returned_oldest_first_as_given(stack: Stack) -> None:
     stack.service.listed = [
-        result(question="one?", claims=[]),
-        result(FollowUpStatus.NOT_FOUND, question="two?", claims=[]),
+        result(question="one?", offers=[]),
+        result(FollowUpStatus.NOT_FOUND, question="two?", offers=[]),
     ]
 
     response = await stack.client.get(URL)

@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict
 from proofmatch.api.errors import AppError, ProblemDetails
 from proofmatch.api.runs import PROBLEMS
 from proofmatch.api.session import CurrentSession, session_hash
-from proofmatch.application.events import VerifiedClaimOut
 from proofmatch.application.ports import (
     IdempotencyConflict,
     QuestionBusy,
@@ -23,6 +22,7 @@ from proofmatch.application.ports import (
     RunNotFound,
 )
 from proofmatch.application.questions import (
+    FollowUpOfferClaims,
     InvalidQuestion,
     QuestionAnswerResult,
     QuestionService,
@@ -61,15 +61,15 @@ class QuestionAnswer(BaseModel):
     """How a question ended.
 
     ``question`` is what the person wrote with personal details masked; ``message`` is a fixed
-    sentence for a question that was not answered; ``claims`` are only claims that passed
-    verification; ``removed`` counts the claims that did not.
+    sentence for a question that was not answered; ``offers`` hold only claims that passed
+    verification, grouped by offer in rank order; ``removed`` counts the claims that did not.
     """
 
     question_id: UUID
     question: str
     status: Literal["answered", "not_found", "unverified"]
     message: str | None
-    claims: list[VerifiedClaimOut]
+    offers: list[FollowUpOfferClaims]
     removed: int
     redaction: list[RedactionType]
 
@@ -84,7 +84,7 @@ def _answer(result: QuestionAnswerResult) -> QuestionAnswer:
         question=result.question,
         status=result.status.value,
         message=_DECLINES.get(result.status),
-        claims=result.claims,
+        offers=result.offers,
         removed=result.removed,
         redaction=result.redaction,
     )

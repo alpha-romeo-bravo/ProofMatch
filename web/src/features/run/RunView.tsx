@@ -185,7 +185,15 @@ export function RunView({
         <SkeletonCards />
       ) : null}
 
-      {askable ? <AskQuestion runId={runId} /> : null}
+      {askable ? (
+        <AskQuestion
+          runId={runId}
+          offers={state.offers.map((offer) => ({
+            quoteId: offer.quote_id,
+            name: offer.partner_display_name,
+          }))}
+        />
+      ) : null}
     </main>
   );
 }

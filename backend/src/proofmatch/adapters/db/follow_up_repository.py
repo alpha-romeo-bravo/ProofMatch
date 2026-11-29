@@ -46,7 +46,7 @@ __all__ = ["SqlFollowUpRepository"]
 #: Finished runs that can be asked about.
 _ANSWERABLE = (RunStatus.COMPLETED.value, RunStatus.COMPLETED_DEGRADED.value)
 _PENDING = "pending"
-_GIVEN_UP_ANSWER: Mapping[str, Any] = {"claims": [], "removed": 0}
+_GIVEN_UP_ANSWER: Mapping[str, Any] = {"offers": [], "removed": 0}
 
 _STORED_COLUMNS = (
     follow_ups.c.id,

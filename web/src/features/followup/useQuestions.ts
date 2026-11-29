@@ -90,6 +90,12 @@ export function failureText(failure: Failure): string {
   return FAILURE_TEXT[failure];
 }
 
+function isOfferClaims(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const group = value as { quote_id?: unknown; claims?: unknown };
+  return typeof group.quote_id === "string" && Array.isArray(group.claims);
+}
+
 function isAnswer(value: unknown): value is QuestionAnswer {
   if (typeof value !== "object" || value === null) return false;
   const body = value as Partial<Record<keyof QuestionAnswer, unknown>>;
@@ -97,7 +103,8 @@ function isAnswer(value: unknown): value is QuestionAnswer {
     typeof body.question_id === "string" &&
     typeof body.question === "string" &&
     (body.status === "answered" || body.status === "not_found" || body.status === "unverified") &&
-    Array.isArray(body.claims) &&
+    Array.isArray(body.offers) &&
+    body.offers.every(isOfferClaims) &&
     Array.isArray(body.redaction) &&
     typeof body.removed === "number"
   );

@@ -16,7 +16,12 @@ function answer(overrides: Partial<QuestionAnswer> = {}): QuestionAnswer {
     question: "Is there a penalty if I repay early?",
     status: "answered",
     message: null,
-    claims: [{ claim_id: "c1", kind: "term", text: "There is no penalty." }],
+    offers: [
+      {
+        quote_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        claims: [{ claim_id: "c1", kind: "term", text: "There is no penalty." }],
+      },
+    ],
     removed: 0,
     redaction: [],
     ...overrides,
@@ -89,7 +94,7 @@ describe("reduce", () => {
     for (const status of ["not_found", "unverified"] as const) {
       const next = reduce(initialState, {
         type: "answered",
-        answer: answer({ status, claims: [], message: "The documents don't say." }),
+        answer: answer({ status, offers: [], message: "The documents don't say." }),
       });
       expect(next.phase).toBe("declined");
     }
@@ -152,7 +157,14 @@ describe("outcomeOf", () => {
   });
 
   it("fails a 200 whose body is not an answer", () => {
-    expect(outcomeOf(200, { claims: "x" })).toEqual({ type: "failed", failure: "failed" });
+    expect(outcomeOf(200, { offers: "x" })).toEqual({ type: "failed", failure: "failed" });
+    expect(outcomeOf(200, { ...answer(), offers: [{ quote_id: 1, claims: [] }] })).toEqual({
+      type: "failed",
+      failure: "failed",
+    });
+    const withoutOffers: Record<string, unknown> = { ...answer() };
+    delete withoutOffers.offers;
+    expect(outcomeOf(200, withoutOffers)).toEqual({ type: "failed", failure: "failed" });
     expect(outcomeOf(200, null)).toEqual({ type: "failed", failure: "failed" });
   });
 

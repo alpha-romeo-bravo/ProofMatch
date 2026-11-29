@@ -4,16 +4,18 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FollowUpAnswer } from "./FollowUpAnswer";
+import type { OfferName } from "./groupClaims";
 import { failureText, useQuestions } from "./useQuestions";
 
 const MAX_CHARACTERS = 500;
 
 /**
  * Questions about the offers of a finished run, with the answers so far.
+ * `offers` names each offer of the run, so an answer can say which offer a claim is about.
  * What was typed stays when a send fails, and a retry of it is the same
  * question to the server, never a second one.
  */
-export function AskQuestion({ runId }: { runId: string }) {
+export function AskQuestion({ runId, offers }: { runId: string; offers: readonly OfferName[] }) {
   const id = useId();
   const headingId = `${id}-heading`;
   const inputId = `${id}-question`;
@@ -53,7 +55,12 @@ export function AskQuestion({ runId }: { runId: string }) {
       {state.answers.length > 0 ? (
         <ol aria-label="Your questions" className="flex flex-col gap-4">
           {state.answers.map((answer) => (
-            <FollowUpAnswer key={answer.question_id} runId={runId} answer={answer} />
+            <FollowUpAnswer
+              key={answer.question_id}
+              runId={runId}
+              answer={answer}
+              offers={offers}
+            />
           ))}
         </ol>
       ) : null}

@@ -608,6 +608,17 @@ test.describe("questions about the offers", () => {
     await expect(claim).toHaveCount(1);
     await expect(questionBox(page)).toHaveValue("");
 
+    // The claim stands under the name of the offer it is about, a name the run already shows.
+    const heading = answer.locator("section > h3");
+    await expect(heading).toHaveCount(1);
+    const offerNames = (
+      await page.getByRole("list", { name: "Ranked offers" }).getByRole("heading").allTextContents()
+    ).map((text) => text.replace(/^Rank \d+: /, ""));
+    expect(offerNames).toContain((await heading.textContent()) ?? "");
+    await expect(answer.locator("section:has(> h3) [data-claim-kind=term] > button")).toHaveCount(
+      1,
+    );
+
     await claim.click();
     await expect(claim).toHaveAttribute("aria-expanded", "true");
     await expect(answer.locator("mark")).toBeVisible();
