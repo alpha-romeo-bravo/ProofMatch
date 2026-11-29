@@ -1186,6 +1186,12 @@ PASSAGE_FORMS = [
     "offer_o1_passage_c1",
     "Offer-O1-Passage-C1",
     "offer o2 passage c1",
+    "passage c1 offer o1",
+    "passage_c1_offer_o1",
+    "Passage-C1-Offer-O1",
+    "c1 offer o1",
+    "C1_OFFER_O1",
+    "c1 offer o2",
 ]
 
 
@@ -1209,6 +1215,12 @@ async def test_a_passage_named_with_its_label_prefix_is_still_that_passage(ref: 
         "passage c1 extra",
         "c1x",
         "pc1",
+        "c1 offer",
+        "c1 o1",
+        "c1 offer o1 extra",
+        "offer o1",
+        "c1c2",
+        "offer o1 c1 offer o1",
     ],
 )
 async def test_a_passage_name_that_is_not_exactly_a_short_name_is_a_bad_reference(

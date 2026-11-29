@@ -418,6 +418,20 @@ async def test_a_passage_may_be_named_with_its_label_and_an_offer_with_its_prefi
     )
 
 
+@pytest.mark.parametrize("passage", ["passage c1 offer o1", "c1 offer o1"])
+async def test_a_passage_may_be_named_with_the_label_it_was_shown_under(passage: str) -> None:
+    model = Model(
+        search_turn("early", "o1"),
+        submit(claims=[term_claim("o1", first_sentence(1, 1), passage)]),
+    )
+
+    outcome = await ask(model)
+
+    assert outcome.status is FollowUpStatus.ANSWERED
+    assert len(model.judges) == 1
+    assert texts(outcome) == [first_sentence(1, 1)]
+
+
 async def test_one_judge_call_is_made_for_each_offer_with_claims() -> None:
     model = Model(
         search_turn("early", "o1"),
@@ -657,7 +671,9 @@ async def test_submitting_nothing_shows_nothing() -> None:
     assert outcome.claims == []
 
 
-@pytest.mark.parametrize("passage", ["c7", "c0", "the first one", "c1 offer o2"])
+@pytest.mark.parametrize(
+    "passage", ["c7", "c0", "the first one", "c1 offer", "c1 o1", "c1 offer o1 extra", "c1c2"]
+)
 async def test_a_claim_citing_a_passage_no_tool_returned_is_a_bad_reference(
     passage: str,
 ) -> None:
