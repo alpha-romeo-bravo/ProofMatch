@@ -38,7 +38,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       <body className="flex min-h-full flex-col">
         <a
           href="#main"
-          className="sr-only rounded-control bg-surface px-4 py-2 text-ink focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-10"
+          className="sr-only rounded-control bg-surface px-4 py-2 text-ink focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-10 focus:inline-flex focus:min-h-11 focus:items-center"
         >
           Skip to content
         </a>
