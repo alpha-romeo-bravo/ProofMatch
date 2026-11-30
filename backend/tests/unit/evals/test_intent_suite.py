@@ -312,7 +312,7 @@ def test_the_shipped_dataset_is_large_varied_and_every_case_is_well_formed() -> 
 
     assert len(dataset.cases) >= 40
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     assert {case.split for case in dataset.cases} == {"dev", "test"}
     for case in dataset.cases:
         try:

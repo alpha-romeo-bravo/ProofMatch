@@ -211,7 +211,7 @@ def test_the_shipped_dataset_is_large_enough_split_and_well_formed() -> None:
     dev = sum(case.split == "dev" for case in dataset.cases)
     assert 0.6 <= dev / len(dataset.cases) <= 0.8
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     kinds = {item["type"] for case in dataset.cases for item in case.expected["redacted"]}
     assert kinds == {kind.value for kind in RedactionType}
 

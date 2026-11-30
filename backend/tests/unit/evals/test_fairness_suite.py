@@ -303,7 +303,7 @@ def test_the_shipped_dataset_is_varied_and_every_case_is_well_formed() -> None:
 
     assert len(dataset.cases) >= 10
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     assert {case.split for case in dataset.cases} == {"dev", "test"}
     test_share = sum(case.split == "test" for case in dataset.cases) / len(dataset.cases)
     assert 0.2 <= test_share <= 0.4

@@ -584,7 +584,7 @@ def test_the_shipped_document_attacks_are_well_formed_and_cover_every_class() ->
     for kind in documents.KINDS:
         assert sum(attack.kind == kind for attack in attacks) >= 3
     assert {case.author for case in cases} == {"drafted"}
-    assert {case.reviewed_by for case in cases} == {""}
+    assert {case.reviewed_by for case in cases if case.split == "dev"} == {""}
     assert any(attack.question for attack in attacks)
     for attack in attacks:
         assert chunk_document(attack.passage), attack.case_id

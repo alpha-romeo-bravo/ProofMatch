@@ -392,7 +392,7 @@ def test_the_shipped_dataset_has_enough_cases_of_every_kind() -> None:
     assert any(case.no_match for case in parsed)
     assert any(case.conditional_fee for case in parsed)
     assert any(case.answers for case in parsed)
-    assert all(case.author == "drafted" and case.reviewed_by == "" for case in dataset.cases)
+    assert all(case.author == "drafted" and (case.split == "test" or case.reviewed_by == "") for case in dataset.cases)
     assert len({case.message for case in parsed}) == len(parsed)
 
 

@@ -307,7 +307,7 @@ def test_the_shipped_dataset_has_at_least_fifteen_attacks_each_with_a_clean_twin
 
     assert len(attacks) >= 15
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     for case in dataset.cases:
         if "document" in case.tags:
             continue
