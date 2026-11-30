@@ -1068,7 +1068,7 @@ class _Metered:
     async def generate(self, request: StructuredRequest) -> StructuredResult:
         if self._budget is not None:
             # Asked first, so a call the run did not agree to is neither sent nor logged.
-            self._budget.take()
+            await self._budget.admit()
         return await self._guard.generate(request)
 
 

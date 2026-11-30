@@ -6,9 +6,13 @@ every miss (which case, which purpose, never the request) for the suite to count
 recording that is damaged counts as a miss too.
 
 A live run draws every call from one ``CallBudget``: the call after the last one it agreed to
-is refused before it reaches the service.
+is refused before it reaches the service. The same budget holds the run's ``CallPace``, so the
+calls of every provider of the run stay within the allowance of calls a minute.
 """
 
+import asyncio
+import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,9 +33,12 @@ from proofmatch.config.settings import Settings
 from proofmatch_evals.meta import Mode
 
 __all__ = [
+    "DEFAULT_CALLS_PER_MINUTE",
+    "MAX_CALLS_PER_MINUTE",
     "Budgeted",
     "CallBudget",
     "CallBudgetReached",
+    "CallPace",
     "LiveProvider",
     "Miss",
     "MissTracker",
@@ -45,6 +52,10 @@ __all__ = [
 
 NEEDS_MODEL: Final = "needs replay or live mode"
 _RUN_NAMESPACE: Final = UUID("0b6f3a52-7c1e-4d8a-9e24-5f1c8d7a3b60")
+#: The calls a minute a live run makes unless told otherwise, and the most the service allows.
+DEFAULT_CALLS_PER_MINUTE: Final = 12
+MAX_CALLS_PER_MINUTE: Final = 15
+_WINDOW_S: Final = 60.0
 
 
 class ModeNotSupported(RuntimeError):
@@ -65,17 +76,51 @@ class CallBudgetReached(LLMError):
     code = "budget_reached"
 
 
+class CallPace:
+    """Holds calls to ``per_minute`` in any rolling 60 seconds, by waiting rather than refusing.
+
+    ``wait`` returns when the call may be sent. The clock and the sleep are given so a test never
+    waits. There is no lock: nothing yields between looking at the window and noting the call.
+    """
+
+    def __init__(
+        self,
+        per_minute: int = DEFAULT_CALLS_PER_MINUTE,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if per_minute < 1:
+            raise ValueError("a pace needs at least one call per minute")
+        self.per_minute = per_minute
+        self._clock = clock
+        self._sleep = sleep
+        self._sent: deque[float] = deque()
+
+    async def wait(self) -> None:
+        while True:
+            now = self._clock()
+            while self._sent and now - self._sent[0] >= _WINDOW_S:
+                self._sent.popleft()
+            if len(self._sent) < self.per_minute:
+                self._sent.append(now)
+                return
+            await self._sleep(self._sent[0] + _WINDOW_S - now)
+
+
 class CallBudget:
     """The model calls a live run may make, shared by every provider of the run.
 
     ``take`` is asked before each call. The call after the ``limit``-th raises
-    ``CallBudgetReached``; every refusal is counted so the run can say it stopped.
+    ``CallBudgetReached``; every refusal is counted so the run can say it stopped. ``admit`` is
+    what a provider awaits: ``take``, then the wait that ``pace`` asks for, when there is one.
     """
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, pace: CallPace | None = None) -> None:
         if limit < 0:
             raise ValueError("the limit of a call budget cannot be negative")
         self.limit = limit
+        self.pace = pace
         self.used = 0
         self.refused = 0
 
@@ -89,6 +134,12 @@ class CallBudget:
             raise CallBudgetReached("the planned model calls are used up")
         self.used += 1
 
+    async def admit(self) -> None:
+        """Count the call, and wait until the pace lets it go; a refused call does not wait."""
+        self.take()
+        if self.pace is not None:
+            await self.pace.wait()
+
 
 class Budgeted:
     """A provider that asks a ``CallBudget`` before each call, and is not reached when refused."""
@@ -98,7 +149,7 @@ class Budgeted:
         self._budget = budget
 
     async def generate(self, request: StructuredRequest) -> StructuredResult:
-        self._budget.take()
+        await self._budget.admit()
         return await self._inner.generate(request)
 
 

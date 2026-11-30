@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from proofmatch_evals import cli
-from proofmatch_evals.cases import Dataset, DatasetError
+from proofmatch_evals.cases import Dataset, DatasetError, Split
 from proofmatch_evals.providers import CallBudget, CallBudgetReached, ModeNotSupported
 from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import StackUnavailable
@@ -24,7 +24,7 @@ class _Recorder:
         section: Section | Exception,
         *,
         live: bool = False,
-        estimate: Callable[[Path], int] | None = None,
+        estimate: Callable[[Path, Split | None], int] | None = None,
     ) -> None:
         self.requests: list[cli.RunRequest] = []
         self.section = section
@@ -224,7 +224,7 @@ def test_live_with_no_suite_that_supports_it_is_a_usage_error(
 def test_live_refuses_a_suite_that_does_not_support_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing("Capable"), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing("Capable"), live=True, estimate=lambda _, __: 5)
     offline_only = _Recorder(_passing("Offline"), live=False)
     _install(monkeypatch, ("capable", capable), ("offline_only", offline_only))
     argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
@@ -250,7 +250,7 @@ def _calls_left(monkeypatch: pytest.MonkeyPatch, left: int | Exception) -> None:
 def test_live_runs_when_the_planned_calls_match_the_estimate_and_fit_the_day(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, 5)
 
@@ -266,8 +266,8 @@ def test_live_runs_when_the_planned_calls_match_the_estimate_and_fit_the_day(
 def test_a_live_run_shares_one_budget_of_the_planned_calls_between_its_suites(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = _Recorder(_passing("First"), live=True, estimate=lambda _: 5)
-    second = _Recorder(_passing("Second"), live=True, estimate=lambda _: 7)
+    first = _Recorder(_passing("First"), live=True, estimate=lambda _, __: 5)
+    second = _Recorder(_passing("Second"), live=True, estimate=lambda _, __: 7)
     _install(monkeypatch, ("one", first), ("two", second))
     _calls_left(monkeypatch, 50)
 
@@ -282,7 +282,7 @@ def test_a_live_run_shares_one_budget_of_the_planned_calls_between_its_suites(
 def test_the_budget_is_held_to_the_calls_left_today_when_that_is_less(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, 5)
 
@@ -317,11 +317,11 @@ def test_a_suite_that_was_refused_calls_fails_with_a_line_saying_it_stopped(
                 request.budget.take()
         return _passing("Greedy")
 
-    quiet = _Recorder(_passing("Quiet"), live=True, estimate=lambda _: 0 + 1)
+    quiet = _Recorder(_passing("Quiet"), live=True, estimate=lambda _, __: 0 + 1)
     monkeypatch.setattr(
         cli,
         "SUITES",
-        {"greedy": cli.Suite("greedy", run, live=True, estimate=lambda _: 3)}
+        {"greedy": cli.Suite("greedy", run, live=True, estimate=lambda _, __: 3)}
         | {"quiet": quiet.suite("quiet")},
     )
     _calls_left(monkeypatch, 50)
@@ -338,9 +338,9 @@ def test_a_suite_that_was_refused_calls_fails_with_a_line_saying_it_stopped(
 def test_the_estimates_of_the_selected_suites_are_added(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    first = _Recorder(_passing("First"), live=True, estimate=lambda _: 5)
-    second = _Recorder(_passing("Second"), live=True, estimate=lambda _: 7)
-    third = _Recorder(_passing("Third"), live=True, estimate=lambda _: 100)
+    first = _Recorder(_passing("First"), live=True, estimate=lambda _, __: 5)
+    second = _Recorder(_passing("Second"), live=True, estimate=lambda _, __: 7)
+    third = _Recorder(_passing("Third"), live=True, estimate=lambda _, __: 100)
     _install(monkeypatch, ("one", first), ("two", second), ("three", third))
     _calls_left(monkeypatch, 50)
     argv = [*_live_argv(tmp_path, 12), "--suite", "one", "--suite", "two"]
@@ -354,7 +354,7 @@ def test_the_estimates_of_the_selected_suites_are_added(
 def test_a_live_run_with_other_planned_calls_than_the_estimate_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, 50)
 
@@ -370,7 +370,7 @@ def test_a_live_run_with_other_planned_calls_than_the_estimate_is_refused(
 def test_a_live_run_that_needs_more_calls_than_are_left_today_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, 4)
 
@@ -384,7 +384,7 @@ def test_a_live_run_that_needs_more_calls_than_are_left_today_is_refused(
 def test_a_live_run_without_the_eval_database_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, StackUnavailable("the eval database is not reachable"))
 
@@ -397,7 +397,7 @@ def test_a_live_run_without_the_eval_database_is_refused(
 def test_a_settings_error_while_counting_the_calls_left_is_one_plain_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    capable = _Recorder(_passing(), live=True, estimate=lambda _, __: 5)
     _install(monkeypatch, ("capable", capable))
     _calls_left(monkeypatch, ValueError("input_value='postgresql://user:pw-123@host/db'"))
 
@@ -425,7 +425,7 @@ def test_a_live_suite_with_no_estimate_counts_no_calls(
 def test_an_estimate_that_cannot_read_its_dataset_is_a_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def broken(_: Path) -> int:
+    def broken(_: Path, __: Split | None) -> int:
         raise DatasetError("scenarios.jsonl: line 3: not valid JSON (x)")
 
     _install(monkeypatch, ("capable", _Recorder(_passing(), live=True, estimate=broken)))

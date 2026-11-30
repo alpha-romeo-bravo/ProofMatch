@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from proofmatch.application.ports import LLMError, LLMProvider
 from proofmatch.seed.generator import Catalog
 from proofmatch_evals import claims_metric, providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, Split, load_dataset
 from proofmatch_evals.claims_metric import Candidate
 from proofmatch_evals.labels import Label, LabelError
 from proofmatch_evals.labels import load as load_labels
@@ -465,12 +465,12 @@ def _comparisons(
     return notes
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The most model calls a pass can make: the scenarios' own, and for each scenario the naive
     call and up to three judge calls."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = [scenarios.parse_case(case) for case in dataset.cases]
-    return scenarios.estimate(datasets_dir) + len(cases) * (_NAIVE_CALLS + _JUDGE_CALLS)
+    return scenarios.estimate(datasets_dir, split) + len(cases) * (_NAIVE_CALLS + _JUDGE_CALLS)
 
 
 async def _measure_in_stack(
@@ -497,7 +497,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

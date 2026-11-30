@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import Better, Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import Answer, Exchange
@@ -271,9 +271,9 @@ async def measure(
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The most model calls the cases can make: a matched run and a question for each."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = [parse_case(case) for case in dataset.cases]
     return len(cases) * (scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS)
 
@@ -295,7 +295,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

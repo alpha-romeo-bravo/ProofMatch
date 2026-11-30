@@ -17,10 +17,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from proofmatch_evals import gate, labels
-from proofmatch_evals.cases import DatasetError
+from proofmatch_evals.cases import SPLITS, DatasetError, Split
 from proofmatch_evals.labels import LABELS_PATH
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
-from proofmatch_evals.providers import CallBudget, ModeNotSupported
+from proofmatch_evals.providers import (
+    DEFAULT_CALLS_PER_MINUTE,
+    MAX_CALLS_PER_MINUTE,
+    CallBudget,
+    CallPace,
+    ModeNotSupported,
+)
 from proofmatch_evals.report import ALL_CASES, Report, Section, write_report
 from proofmatch_evals.stack import StackUnavailable, calls_left_today
 from proofmatch_evals.suites import (
@@ -73,6 +79,8 @@ class RunRequest:
     labels_path: Path = LABELS_PATH
     #: The model calls a live run may make, shared by every suite of the run; ``None`` otherwise.
     budget: CallBudget | None = None
+    #: The one split of the cases to run; ``None`` runs every case.
+    split: Split | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +93,9 @@ class Suite:
     needs_model: bool = False
     #: Whether the suite needs the eval database, so a run without a name leaves it out offline.
     needs_database: bool = False
-    #: The most model calls a live pass of the suite may make, read from its dataset.
-    estimate: Callable[[Path], int] | None = None
+    #: The most model calls a live pass of the suite may make over one split of its dataset
+    #: (every case for ``None``).
+    estimate: Callable[[Path, Split | None], int] | None = None
 
 
 #: The suites by name, in the order they run.
@@ -157,6 +166,15 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _calls_per_minute(text: str) -> int:
+    value = _positive_int(text)
+    if value > MAX_CALLS_PER_MINUTE:
+        raise argparse.ArgumentTypeError(
+            f"at most {MAX_CALLS_PER_MINUTE} calls a minute are allowed"
+        )
+    return value
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofmatch_evals", description="Run the evals.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +193,22 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help="the number of model calls you agree to; required for live",
+    )
+    run.add_argument(
+        "--split",
+        choices=SPLITS,
+        default=None,
+        help="run only the cases of this split (default: every case)",
+    )
+    run.add_argument(
+        "--calls-per-minute",
+        type=_calls_per_minute,
+        default=DEFAULT_CALLS_PER_MINUTE,
+        metavar="N",
+        help=(
+            f"the most live model calls a minute, at most {MAX_CALLS_PER_MINUTE} "
+            f"(default: {DEFAULT_CALLS_PER_MINUTE})"
+        ),
     )
     run.add_argument(
         "--out",
@@ -268,6 +302,13 @@ def _unusable(section: Section) -> int:
 
 
 def _run_suite(suite: Suite, request: RunRequest) -> Section:
+    section = _measured(suite, request)
+    if request.split is None:
+        return section
+    return replace(section, notes=[f"split: {request.split} cases only", *section.notes])
+
+
+def _measured(suite: Suite, request: RunRequest) -> Section:
     refused_before = request.budget.refused if request.budget is not None else 0
     section = _attempt(suite, request)
     failures = list(section.failures)
@@ -298,14 +339,21 @@ def _gate(baseline: Path, update: bool) -> int:
     return gate.run(sections, resolve_path(baseline), update=update, notices=notices)
 
 
-def _live_budget(selected: Sequence[Suite], planned: int) -> CallBudget | str:
+def _estimate(selected: Sequence[Suite], split: Split | None) -> int:
+    """The model calls a live pass of ``selected`` may make over ``split``."""
+    return sum(suite.estimate(DATASETS_DIR, split) for suite in selected if suite.estimate)
+
+
+def _live_budget(
+    selected: Sequence[Suite], planned: int, split: Split | None, per_minute: int
+) -> CallBudget | str:
     """The budget of a live pass, or why it may not start. It prints the calls it would make.
 
     The budget is the planned calls, or the calls left today when that is fewer; every provider
-    of the run draws from it.
+    of the run draws from it, and from its one pace of ``per_minute`` calls a minute.
     """
     try:
-        total = sum(suite.estimate(DATASETS_DIR) for suite in selected if suite.estimate)
+        total = _estimate(selected, split)
     except DatasetError as error:
         return str(error)
     print(f"planned model calls: {total}")
@@ -321,7 +369,18 @@ def _live_budget(selected: Sequence[Suite], planned: int) -> CallBudget | str:
         return "the model calls left today could not be counted"
     if total > left:
         return f"{total} planned model calls are more than the {left} left today"
-    return CallBudget(min(planned, left))
+    return CallBudget(min(planned, left), CallPace(per_minute))
+
+
+def _needs_planned_calls(selected: Sequence[Suite], split: Split | None) -> str:
+    """Why a live run without ``--planned-calls`` cannot start, with the calls it would plan."""
+    message = "live mode needs --planned-calls"
+    if not any(suite.estimate for suite in selected):
+        return message
+    try:
+        return f"{message} (this selection plans {_estimate(selected, split)} model calls)"
+    except DatasetError:
+        return message
 
 
 def _usage_error(message: str) -> int:
@@ -362,13 +421,13 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         ]
     if mode == "live":
         if args.planned_calls is None:
-            return _usage_error("live mode needs --planned-calls")
+            return _usage_error(_needs_planned_calls(selected, args.split))
         if not any(suite.live for suite in selected):
             return _usage_error("no suite supports live mode")
         unsupported = [suite.name for suite in selected if not suite.live]
         if unsupported:
             return _usage_error(f"these suites do not support live mode: {', '.join(unsupported)}")
-        planned = _live_budget(selected, args.planned_calls)
+        planned = _live_budget(selected, args.planned_calls, args.split, args.calls_per_minute)
         if isinstance(planned, str):
             return _usage_error(planned)
         budget = planned
@@ -380,6 +439,7 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         cassettes_dir=CASSETTES_DIR,
         labels_path=LABELS_PATH,
         budget=budget,
+        split=args.split,
     )
     sections = [_run_suite(suite, request) for suite in selected]
     datasets = [dataset for section in sections for dataset in section.datasets]

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from proofmatch.application.explaining import JUDGE_UNAVAILABLE, MODEL_UNAVAILABLE
 from proofmatch.domain.verifier import BlockReason
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
 from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import RunOutcome
@@ -263,10 +263,10 @@ async def measure(
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The most model calls the cases can make: every case counted as a run that finds offers,
     whatever it expects, since a model may read a message differently than a case expects."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     return len([parse_case(case) for case in dataset.cases]) * MATCHED_RUN_CALLS
 
 
@@ -287,7 +287,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

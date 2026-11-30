@@ -4,13 +4,15 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
-__all__ = ["Dataset", "DatasetError", "EvalCase", "load_dataset"]
+__all__ = ["SPLITS", "Dataset", "DatasetError", "EvalCase", "Split", "load_dataset"]
 
 
+Split = Literal["dev", "test"]
+SPLITS: tuple[str, ...] = get_args(Split)
 _NonEmpty = Annotated[str, StringConstraints(min_length=1)]
 
 
@@ -24,7 +26,7 @@ class EvalCase(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     id: str
-    split: Literal["dev", "test"]
+    split: Split
     tags: list[_NonEmpty]
     input: dict[str, Any]
     expected: dict[str, Any]
@@ -43,6 +45,14 @@ class Dataset:
     def reviewed(self) -> "Dataset":
         """The cases somebody has reviewed. The digest still names the whole file."""
         kept = tuple(case for case in self.cases if case.reviewed_by)
+        return Dataset(name=self.name, cases=kept, sha256=self.sha256)
+
+    def in_split(self, split: Split | None) -> "Dataset":
+        """The cases of one split; the dataset itself for ``None``. The digest still names
+        the whole file."""
+        if split is None:
+            return self
+        kept = tuple(case for case in self.cases if case.split == split)
         return Dataset(name=self.name, cases=kept, sha256=self.sha256)
 
 

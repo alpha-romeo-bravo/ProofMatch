@@ -135,7 +135,7 @@ def measure(dataset: Dataset) -> Section:
 
 def run(request: "RunRequest") -> Section:
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title="Redaction", rows=[], failures=[str(error)])
     return measure(dataset)
