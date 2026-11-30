@@ -24,8 +24,7 @@ test-results/
 *.tsbuildinfo
 
 # Evals
-evals/reports/*
-!evals/reports/latest.*
+evals/reports/*/
 evals/.cache/
 
 # Misc

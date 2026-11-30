@@ -1,0 +1,231 @@
+"""The command line: exit codes, suite selection and the live-mode guard."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from proofmatch_evals import cli
+from proofmatch_evals.cases import Dataset
+from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.stats import Rate
+
+NOW = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
+
+
+class _Recorder:
+    def __init__(self, section: Section | Exception, *, live: bool = False) -> None:
+        self.requests: list[cli.RunRequest] = []
+        self.section = section
+        self.suite_live = live
+
+    def suite(self, name: str) -> cli.Suite:
+        def run(request: cli.RunRequest) -> Section:
+            self.requests.append(request)
+            if isinstance(self.section, Exception):
+                raise self.section
+            return self.section
+
+        return cli.Suite(name=name, run=run, live=self.suite_live)
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, *recorders: tuple[str, _Recorder]) -> None:
+    monkeypatch.setattr(cli, "SUITES", {name: rec.suite(name) for name, rec in recorders})
+
+
+def _passing(title: str = "Extraction") -> Section:
+    return Section(title=title, rows=[MetricRow("amount", Rate(3, 4))])
+
+
+def test_the_registry_starts_empty() -> None:
+    assert cli.SUITES == {}
+
+
+def test_an_offline_run_with_no_suites_writes_an_empty_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = cli.main(["run", "--mode", "offline", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 0
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["sections"] == []
+    assert latest["meta"]["mode"] == "offline"
+    assert str(tmp_path / "20260304T050607Z") in capsys.readouterr().out
+
+
+def test_the_mode_defaults_to_offline(tmp_path: Path) -> None:
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["meta"]["mode"] == "offline"
+
+
+def test_all_registered_suites_run_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _Recorder(_passing("First")), _Recorder(_passing("Second"))
+    _install(monkeypatch, ("one", first), ("two", second))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+    assert len(first.requests) == len(second.requests) == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert [section["title"] for section in latest["sections"]] == ["First", "Second"]
+
+
+def test_named_suites_are_the_only_ones_that_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _Recorder(_passing("First")), _Recorder(_passing("Second"))
+    _install(monkeypatch, ("one", first), ("two", second))
+
+    assert cli.main(["run", "--suite", "two", "--out", str(tmp_path)], now=NOW) == 0
+
+    assert first.requests == []
+    assert len(second.requests) == 1
+    assert second.requests[0].mode == "offline"
+
+
+def test_an_unknown_suite_is_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = _Recorder(_passing())
+    _install(monkeypatch, ("one", recorder))
+
+    code = cli.main(["run", "--suite", "one", "--suite", "nope", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 2
+    assert "nope" in capsys.readouterr().err
+    assert recorder.requests == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_any_suite_name_is_unknown_while_the_registry_is_empty(tmp_path: Path) -> None:
+    assert cli.main(["run", "--suite", "extraction", "--out", str(tmp_path)], now=NOW) == 2
+
+
+def test_an_unknown_mode_is_a_usage_error(tmp_path: Path) -> None:
+    assert cli.main(["run", "--mode", "turbo", "--out", str(tmp_path)], now=NOW) == 2
+
+
+def test_a_missing_command_is_a_usage_error() -> None:
+    assert cli.main([], now=NOW) == 2
+
+
+@pytest.mark.parametrize("value", ["-1", "0", "many"])
+def test_planned_calls_must_be_a_positive_number(tmp_path: Path, value: str) -> None:
+    argv = ["run", "--mode", "offline", "--planned-calls", value, "--out", str(tmp_path)]
+
+    assert cli.main(argv, now=NOW) == 2
+
+
+def test_live_without_planned_calls_exits_before_any_suite_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = _Recorder(_passing(), live=True)
+    _install(monkeypatch, ("one", recorder))
+
+    code = cli.main(["run", "--mode", "live", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 2
+    assert "--planned-calls" in capsys.readouterr().err
+    assert recorder.requests == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_live_with_no_suite_that_supports_it_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
+
+    assert cli.main(argv, now=NOW) == 2
+    assert "no suite supports live mode" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_live_refuses_a_suite_that_does_not_support_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing("Capable"), live=True)
+    offline_only = _Recorder(_passing("Offline"), live=False)
+    _install(monkeypatch, ("capable", capable), ("offline_only", offline_only))
+    argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
+
+    assert cli.main(argv, now=NOW) == 2
+    assert "offline_only" in capsys.readouterr().err
+    assert capable.requests == offline_only.requests == []
+
+
+def test_live_runs_a_suite_that_supports_it_and_passes_the_planned_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capable = _Recorder(_passing(), live=True)
+    _install(monkeypatch, ("capable", capable))
+    argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
+
+    assert cli.main(argv, now=NOW) == 0
+
+    assert capable.requests[0].mode == "live"
+    assert capable.requests[0].planned_calls == 5
+
+
+def test_a_failing_suite_exits_one_and_the_report_is_still_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing = Section(title="Judging", rows=[], failures=["case c-1 wrong"])
+    _install(monkeypatch, ("judging", _Recorder(failing)))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 1
+
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["sections"][0]["failures"] == ["case c-1 wrong"]
+
+
+def test_a_suite_that_raises_is_a_failure_that_does_not_leak_the_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(monkeypatch, ("boom", _Recorder(RuntimeError("secret user text"))))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 1
+
+    raw = (tmp_path / "latest.json").read_text(encoding="utf-8")
+    assert "RuntimeError" in raw
+    assert "secret user text" not in raw
+
+
+def test_datasets_used_by_suites_are_recorded_in_the_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    section = Section(
+        title="Extraction",
+        rows=[],
+        datasets=[Dataset(name="intents", cases=(), sha256="d" * 64)],
+    )
+    _install(monkeypatch, ("extraction", _Recorder(section)))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["meta"]["datasets"] == {"intents": "d" * 64}
+
+
+def test_the_default_output_folder_is_the_repository_reports_folder() -> None:
+    assert cli.DEFAULT_OUT.parts[-2:] == ("evals", "reports")
+    assert cli.DEFAULT_OUT.parent.parent == cli.REPO_ROOT
+    assert cli.DEFAULT_OUT.is_dir()
+
+
+def test_the_module_entry_point_runs_the_command(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "proofmatch_evals", "run", "--out", str(tmp_path)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "latest.md").is_file()

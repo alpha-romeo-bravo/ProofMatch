@@ -22,7 +22,7 @@ requires = ["uv_build>=0.11.2,<0.12"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["proofmatch", "partner_sim"]
+module-name = ["proofmatch", "partner_sim", "proofmatch_evals"]
 
 [dependency-groups]
 dev = [
@@ -68,7 +68,7 @@ branch = true
 source = ["proofmatch"]
 
 [tool.importlinter]
-root_package = "proofmatch"
+root_packages = ["proofmatch", "proofmatch_evals"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -114,3 +114,9 @@ name = "API does not import adapters; only main wires them"
 type = "forbidden"
 source_modules = ["proofmatch.api"]
 forbidden_modules = ["proofmatch.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "proofmatch does not import the eval runner"
+type = "forbidden"
+source_modules = ["proofmatch"]
+forbidden_modules = ["proofmatch_evals"]
