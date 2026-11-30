@@ -26,6 +26,9 @@
   --duration-base: 240ms;
   --duration-slow: 360ms;
 
+  /* How far a pressed button shrinks. */
+  --press-scale: 0.97;
+
   /*
    * The names the UI primitives expect, pointed at the tokens above. The
    * primitives' own "muted" surface is not used; `--muted` stays the text token.

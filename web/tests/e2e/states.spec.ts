@@ -92,6 +92,11 @@ function offerIds(snapshot: Snapshot): string[] {
   return offers.map((offer) => offer.quote_id);
 }
 
+// Polls of a run still in flight when a test ends are dropped, not failed.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test.describe("first visit", () => {
   test("shows example chips that fill the box, and the privacy line", async ({ page }) => {
     await page.goto("/");

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useRef, useSyncExternalStore, type RefObject } from "react";
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from "motion/react";
 import type { PanInfo } from "motion/react";
 import { Dialog } from "radix-ui";
 import { Button } from "@/components/ui/button";
-import { duration, easeOut, springSheet } from "@/lib/motion";
+import { duration, easeOut, skeletonDelayMs, springSheet } from "@/lib/motion";
+import { useAfterDelay } from "@/lib/useAfterDelay";
 import type { VerifiedClaimOut } from "@/lib/api/types";
 import { ProofSource } from "./ProofSource";
 import { proofCopy } from "./proofCopy";
@@ -19,9 +20,6 @@ const CLOSE_SHARE = 0.3;
 
 /** A downward flick faster than this, in pixels a second, closes a bottom sheet. */
 const CLOSE_VELOCITY = 500;
-
-/** How long evidence may take before a placeholder shows. */
-const SKELETON_DELAY_MS = 150;
 
 function useWide(): boolean {
   return useSyncExternalStore(
@@ -59,13 +57,7 @@ function Placeholder() {
 
 function ProofBody({ runId, claim }: { runId: string; claim: VerifiedClaimOut }) {
   const { view, retry } = useEvidence(runId, claim.claim_id);
-  const [late, setLate] = useState(false);
-
-  useEffect(() => {
-    if (view.kind !== "loading") return;
-    const timer = window.setTimeout(() => setLate(true), SKELETON_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [view.kind]);
+  const late = useAfterDelay(view.kind === "loading", skeletonDelayMs);
 
   if (view.kind === "loading") return late ? <Placeholder /> : null;
   if (view.kind === "gone") {

@@ -817,6 +817,8 @@ test("journey: axe clean on questions and an open source", async ({ page }, test
 
   await claimButtons(card, "term").first().click();
   await expect(proofSheet(page).locator("mark")).toBeVisible();
+  // The sheet fades in, and a fading layer has no contrast worth measuring.
+  await expect(proofSheet(page)).toHaveCSS("opacity", "1");
   expect(await blocking()).toEqual([]);
   expect(await fitsScreen()).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
