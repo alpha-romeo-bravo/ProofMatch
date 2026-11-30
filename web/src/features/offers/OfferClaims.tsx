@@ -1,80 +1,68 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import type { VerifiedClaimOut } from "@/lib/api/types";
 import { Icon } from "@/components/Icon";
-import { EvidencePanel } from "./EvidencePanel";
 import { removedClaimsText } from "./evidenceText";
 
-function ClaimItem({
-  claim,
-  runId,
-  open,
-  onToggle,
-  panelId,
-}: {
-  claim: VerifiedClaimOut;
-  runId: string;
-  open: boolean;
-  onToggle: () => void;
-  panelId: string;
-}) {
-  return (
-    <li data-claim-kind={claim.kind}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={onToggle}
-        className="flex min-h-11 w-full items-start justify-between gap-3 rounded-control py-2 text-left text-base text-ink hover:bg-proof-tint"
-      >
-        <span>{claim.text}</span>
-        <Icon
-          name="chevron-down"
-          className={`mt-1.5 size-4 text-muted transition-transform duration-(--duration-fast) ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-      {open ? <EvidencePanel id={panelId} runId={runId} claimId={claim.claim_id} /> : null}
-    </li>
-  );
-}
+// The sheet and its animation code load when a claim is first opened.
+const ProofSheet = dynamic(() => import("@/features/proof/ProofSheet"), { ssr: false });
 
 /**
- * Claims as a list, each opening its source. Which source is open belongs to
- * the caller, so several lists can share one: only one is open at a time.
+ * Claims as a list, each opening its proof in a sheet. The sheet loads on the
+ * first open and stays mounted so it can close with its exit; focus goes back to
+ * the claim that opened it.
  */
 export function ClaimList({
   runId,
   claims,
-  openId,
-  onOpenChange,
 }: {
   runId: string;
   claims: readonly VerifiedClaimOut[];
-  openId: string | null;
-  onOpenChange: (claimId: string | null) => void;
 }) {
-  const id = useId();
+  const [claim, setClaim] = useState<VerifiedClaimOut | null>(null);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => setOpen(false), []);
+
   return (
-    <ul className="flex flex-col">
-      {claims.map((claim) => (
-        <ClaimItem
-          key={claim.claim_id}
-          claim={claim}
+    <>
+      <ul className="flex flex-col">
+        {claims.map((item) => (
+          <li key={item.claim_id} data-claim-kind={item.kind}>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                trigger.current = event.currentTarget;
+                setClaim(item);
+                setOpen(true);
+              }}
+              className="flex min-h-11 w-full items-start justify-between gap-3 rounded-control py-2 text-left text-base text-ink hover:bg-proof-tint"
+            >
+              <span>{item.text}</span>
+              <Icon name="chevron-right" className="mt-1.5 size-4 text-muted" />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {claim !== null ? (
+        <ProofSheet
+          open={open}
           runId={runId}
-          open={openId === claim.claim_id}
-          onToggle={() => onOpenChange(openId === claim.claim_id ? null : claim.claim_id)}
-          panelId={`${id}-${claim.claim_id}`}
+          claim={claim}
+          onClose={close}
+          returnFocusTo={trigger}
         />
-      ))}
-    </ul>
+      ) : null}
+    </>
   );
 }
 
 /**
  * What stands behind an offer: why it fits, the terms checked against the
- * lender's own documents, and the facts it states. Each claim opens its source;
- * one source is open at a time.
+ * lender's own documents, and the facts it states. Each claim opens its proof.
  */
 export function OfferClaims({
   runId,
@@ -85,15 +73,11 @@ export function OfferClaims({
   claims: readonly VerifiedClaimOut[];
   removed: number;
 }) {
-  const [openId, setOpenId] = useState<string | null>(null);
-
   const rationale = claims.filter((claim) => claim.kind === "rationale");
   const terms = claims.filter((claim) => claim.kind === "term");
   const facts = claims.filter((claim) => claim.kind === "fact");
 
-  const list = (group: readonly VerifiedClaimOut[]) => (
-    <ClaimList runId={runId} claims={group} openId={openId} onOpenChange={setOpenId} />
-  );
+  const list = (group: readonly VerifiedClaimOut[]) => <ClaimList runId={runId} claims={group} />;
 
   return (
     <div className="flex flex-col gap-4 border-t border-line pt-4">

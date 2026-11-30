@@ -21,8 +21,15 @@ describe("Icon", () => {
     expect(html).toContain("shrink-0");
   });
 
+  it("draws the right-pointing chevron the same way", () => {
+    const html = renderToStaticMarkup(createElement(Icon, { name: "chevron-right" }));
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('stroke="currentColor"');
+    expect(html).toContain('<path d="M6 4l4 4-4 4"');
+  });
+
   it("offers only icons that have a drawing", () => {
-    expect(iconNames).toEqual(["chevron-down"]);
+    expect(iconNames).toEqual(["chevron-down", "chevron-right"]);
     for (const name of iconNames) {
       expect(renderToStaticMarkup(createElement(Icon, { name }))).toContain("<path");
     }

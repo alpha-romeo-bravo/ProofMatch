@@ -61,11 +61,8 @@ const questionsHeading = (page: Page) => page.getByRole("heading", { name: "A fe
 const claimButtons = (card: Locator, kind: "fact" | "term" | "rationale") =>
   card.locator(`[data-claim-kind="${kind}"] > button`);
 
-/** The panel a claim button opens. */
-async function panelOf(page: Page, button: Locator): Promise<Locator> {
-  const id = await button.getAttribute("aria-controls");
-  return page.locator(`[id="${id}"]`);
-}
+/** The proof sheet a claim button opens. */
+const proofSheet = (page: Page) => page.getByRole("dialog");
 
 async function expectClaimsShown(page: Page) {
   const cards = offerCards(page);
@@ -335,25 +332,29 @@ test.describe("claims and their sources", () => {
     await expectClaimsShown(page);
 
     const button = claimButtons(offerCards(page).first(), "term").first();
-    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(button).toHaveAttribute("aria-haspopup", "dialog");
+    const claim = ((await button.textContent()) ?? "").trim();
     await button.click();
-    await expect(button).toHaveAttribute("aria-expanded", "true");
 
-    const panel = await panelOf(page, button);
-    const mark = panel.locator("mark");
+    const sheet = proofSheet(page);
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("heading", { level: 2 })).toHaveText(claim);
+    const mark = sheet.locator("mark");
     await expect(mark).toBeVisible();
     const marked = (await mark.textContent()) ?? "";
     expect(marked.length).toBeGreaterThan(0);
-    const passage = (await panel.locator("p.font-mono").textContent()) ?? "";
+    const passage = (await mark.locator("xpath=..").textContent()) ?? "";
     expect(passage).toContain(marked);
-    await expect(panel.getByText(/· version \d+/)).toBeVisible();
+    await expect(sheet.getByText(/· version \d+/)).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: "How this was checked" })).toBeVisible();
+    await expect(
+      sheet.getByRole("heading", { name: "What this check can't tell you" }),
+    ).toBeVisible();
 
     await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
   });
 
-  test("opening a fact shows the field and its value, and only one source is open", async ({
-    page,
-  }) => {
+  test("opening a fact shows the field and its value", async ({ page }) => {
     await ask(page);
     await expectFinishedRun(page);
     await expectClaimsShown(page);
@@ -361,19 +362,19 @@ test.describe("claims and their sources", () => {
     const card = offerCards(page).first();
     await card.getByText("Checked facts").click();
     const apr = claimButtons(card, "fact").filter({ hasText: "The APR is" });
-    await apr.click();
-    const panel = await panelOf(page, apr);
-    await expect(panel.getByText("APR", { exact: true })).toBeVisible();
+    // The page behind an open sheet is hidden from role queries, so read the claim first.
     const shown = (await apr.textContent()) ?? "";
+    await apr.click();
+    const sheet = proofSheet(page);
+    await expect(sheet.getByText("APR", { exact: true })).toBeVisible();
     const value = /The APR is ([\d.]+%)/.exec(shown)?.[1];
     expect(value).toBeDefined();
-    await expect(panel.getByText(value!, { exact: true })).toBeVisible();
+    await expect(sheet.getByText(value!, { exact: true })).toBeVisible();
+    await expect(sheet.getByText("This figure comes from the lender's quote")).toBeVisible();
 
-    const term = claimButtons(card, "term").first();
-    await term.click();
-    await expect(term).toHaveAttribute("aria-expanded", "true");
-    await expect(apr).toHaveAttribute("aria-expanded", "false");
-    await expect(card.locator("[aria-expanded=true]")).toHaveCount(1);
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(apr).toBeFocused();
   });
 
   test("opening the rationale shows the ranking components as percentages", async ({ page }) => {
@@ -381,11 +382,11 @@ test.describe("claims and their sources", () => {
     await expectFinishedRun(page);
     await expectClaimsShown(page);
 
-    const rationale = claimButtons(offerCards(page).first(), "rationale");
-    await rationale.click();
-    const panel = await panelOf(page, rationale);
-    await expect(panel.getByText("Cost", { exact: true })).toBeVisible();
-    await expect(panel.getByText(/^\d{1,3}%$/).first()).toBeVisible();
+    await claimButtons(offerCards(page).first(), "rationale").click();
+    const sheet = proofSheet(page);
+    await expect(sheet.getByText("Cost", { exact: true })).toBeVisible();
+    await expect(sheet.getByText(/^\d{1,3}%$/).first()).toBeVisible();
+    await expect(sheet.getByText("Sponsorship and names are not used.")).toBeVisible();
   });
 
   test("a source that fails can be retried and one that is gone says so", async ({ page }) => {
@@ -393,7 +394,6 @@ test.describe("claims and their sources", () => {
     await expectFinishedRun(page);
     await expectClaimsShown(page);
 
-    // Development renders twice and so asks twice: the answer follows the mode, not the call.
     let mode: "fail" | "gone" | "pass" = "fail";
     await page.route("**/claims/*/evidence", async (route) => {
       if (mode === "fail") return route.fulfill({ status: 500, body: "" });
@@ -410,10 +410,260 @@ test.describe("claims and their sources", () => {
 
     mode = "pass";
     // Closing and opening again asks once more, and this time the call goes through.
+    await page.keyboard.press("Escape");
+    await expect(proofSheet(page)).toHaveCount(0);
     await button.click();
-    await button.click();
-    await expect(page.locator("mark")).toBeVisible();
+    await expect(proofSheet(page).locator("mark")).toBeVisible();
   });
+});
+
+/** Whether the focus is on or inside the element. */
+const holdsFocus = (element: Locator) =>
+  element.evaluate((node) => node.contains(document.activeElement));
+
+/** The distance of the sheet's lower edge from the top of the screen. */
+const lowerEdge = async (sheet: Locator) => {
+  const box = (await sheet.boundingBox())!;
+  return Math.round(box.y + box.height);
+};
+
+/** Opens the first term of the first offer and waits for its sheet. */
+async function openFirstTerm(page: Page) {
+  await ask(page);
+  await expectFinishedRun(page);
+  await expectClaimsShown(page);
+  const button = claimButtons(offerCards(page).first(), "term").first();
+  await button.click();
+  await expect(proofSheet(page).locator("mark")).toBeVisible();
+  return button;
+}
+
+/** Drags the sheet's grab handle straight down by `distance` pixels. */
+async function dragHandle(page: Page, distance: number) {
+  const handle = (await proofSheet(page).locator("[data-proof-handle]").boundingBox())!;
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + distance / 4, { steps: 4 });
+  await page.mouse.move(x, y + distance, { steps: 8 });
+  await page.mouse.up();
+}
+
+const blockingViolations = async (page: Page) => {
+  const results = await new AxeBuilder({ page }).analyze();
+  return results.violations.filter(
+    (violation) => violation.impact === "serious" || violation.impact === "critical",
+  );
+};
+
+test.describe("proof sheet", () => {
+  test("opens from the keyboard, keeps focus inside, and gives focus back on Escape", async ({
+    page,
+  }) => {
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+
+    const button = claimButtons(offerCards(page).first(), "term").first();
+    for (const key of ["Enter", "Space"]) {
+      await button.focus();
+      await page.keyboard.press(key);
+      const sheet = proofSheet(page);
+      await expect(sheet).toBeVisible();
+      await expect.poll(() => holdsFocus(sheet)).toBe(true);
+
+      for (let presses = 0; presses < 5; presses += 1) {
+        await page.keyboard.press("Tab");
+        expect(await holdsFocus(sheet)).toBe(true);
+      }
+      await page.keyboard.press("Shift+Tab");
+      expect(await holdsFocus(sheet)).toBe(true);
+
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+      await expect(button).toBeFocused();
+    }
+  });
+
+  test("the close button closes the sheet and gives focus back", async ({ page }) => {
+    const button = await openFirstTerm(page);
+    await proofSheet(page).getByRole("button", { name: "Close" }).click();
+    await expect(proofSheet(page)).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+
+  test("shows the source, how it was checked and what the check cannot tell, in that order", async ({
+    page,
+  }) => {
+    await openFirstTerm(page);
+    const text = (await proofSheet(page).innerText()).replace(/\s+/g, " ");
+    const order = [
+      "How this was checked",
+      "This sentence was matched word for word",
+      "What this check can't tell you",
+      "It shows what the document says",
+      "Close",
+    ].map((part) => text.indexOf(part));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  test("a side sheet reaches the right edge at full height on a wide screen", async ({ page }) => {
+    await openFirstTerm(page);
+    const viewport = page.viewportSize()!;
+    const sheet = proofSheet(page);
+    await expect
+      .poll(async () => {
+        const box = (await sheet.boundingBox())!;
+        return { right: Math.round(box.x + box.width), top: Math.round(box.y), height: box.height };
+      })
+      .toEqual({ right: viewport.width, top: 0, height: viewport.height });
+    const box = (await sheet.boundingBox())!;
+    expect(box.width).toBeLessThanOrEqual(448);
+    // One soft shadow of the ink colour, from the floating-layer token.
+    expect(await sheet.evaluate((node) => getComputedStyle(node).boxShadow)).toMatch(
+      /^color\(srgb [\d. ]+\/ [\d.]+\) 0px 8px 32px 0px$|^rgba\(.+\) 0px 8px 32px 0px$/,
+    );
+    await expect(sheet.locator("[data-proof-handle]")).toHaveCount(0);
+  });
+
+  test("the highlight is drawn behind the cited words and sweeps in", async ({ page }) => {
+    await openFirstTerm(page);
+    const mark = proofSheet(page).locator("mark");
+    expect(await mark.evaluate((node) => getComputedStyle(node).animationName)).toBe("pm-sweep");
+    await expect
+      .poll(() => mark.evaluate((node) => getComputedStyle(node).backgroundSize), {
+        timeout: 5000,
+      })
+      .toBe("100% 100%");
+    // The words keep the ink colour of the passage; the colour is only behind them.
+    const colours = await mark.evaluate((node) => ({
+      text: getComputedStyle(node).color,
+      parent: getComputedStyle(node.parentElement!).color,
+      background: getComputedStyle(node).backgroundColor,
+    }));
+    expect(colours.text).toBe(colours.parent);
+    expect(colours.background).toBe("rgba(0, 0, 0, 0)");
+  });
+
+  test("the sheet's code is fetched when a claim is first opened, not before", async ({ page }) => {
+    const scripts: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "script") scripts.push(request.url());
+    });
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+    await page.waitForLoadState("networkidle");
+    const before = scripts.length;
+
+    await claimButtons(offerCards(page).first(), "term").first().click();
+    await expect(proofSheet(page).locator("mark")).toBeVisible();
+    expect(scripts.length).toBeGreaterThan(before);
+  });
+
+  test("opening the same claim again does not ask the server again", async ({ page }) => {
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/claims\/[^/]+\/evidence$/.test(new URL(request.url()).pathname)) {
+        requests.push(request.url());
+      }
+    });
+    const button = await openFirstTerm(page);
+    expect(requests).toHaveLength(1);
+
+    for (let round = 0; round < 2; round += 1) {
+      await page.keyboard.press("Escape");
+      await expect(proofSheet(page)).toHaveCount(0);
+      await button.click();
+      await expect(proofSheet(page).locator("mark")).toBeVisible();
+    }
+    expect(requests).toHaveLength(1);
+  });
+
+  test("with reduced motion the sheet only fades and the highlight is whole at once", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await ask(page);
+    await expectFinishedRun(page);
+    await expectClaimsShown(page);
+    await claimButtons(offerCards(page).first(), "term").first().click();
+
+    const sheet = proofSheet(page);
+    await expect(sheet).toBeVisible();
+    const sheetMotion = await sheet.evaluate((node) => ({
+      transform: getComputedStyle(node).transform,
+      moving: node
+        .getAnimations()
+        .some((animation) =>
+          (animation.effect as KeyframeEffect).getKeyframes().some((frame) => "transform" in frame),
+        ),
+    }));
+    expect(sheetMotion).toEqual({ transform: "none", moving: false });
+
+    const mark = sheet.locator("mark");
+    await expect(mark).toBeVisible();
+    expect(
+      await mark.evaluate((node) => ({
+        name: getComputedStyle(node).animationName,
+        size: getComputedStyle(node).backgroundSize,
+        running: node.getAnimations().length,
+      })),
+    ).toEqual({ name: "none", size: "100% 100%", running: 0 });
+  });
+
+  test("the proof sheet has no serious accessibility violations on a wide screen", async ({
+    page,
+  }) => {
+    await openFirstTerm(page);
+    expect(await blockingViolations(page)).toEqual([]);
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 360, height: 800 } });
+
+    test("a bottom sheet sits on the lower edge with a grab handle", async ({ page }, testInfo) => {
+      await openFirstTerm(page);
+      const sheet = proofSheet(page);
+      await expect.poll(() => lowerEdge(sheet)).toBe(800);
+      const box = (await sheet.boundingBox())!;
+      expect(box.x).toBe(0);
+      expect(box.width).toBe(360);
+      expect(box.height).toBeLessThanOrEqual(0.85 * 800 + 1);
+      await expect(sheet.locator("[data-proof-handle]")).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath("proof-sheet-360.png") });
+    });
+
+    test("dragging the handle down past a third of the sheet closes it", async ({ page }) => {
+      const button = await openFirstTerm(page);
+      const sheet = proofSheet(page);
+      await expect.poll(() => lowerEdge(sheet)).toBe(800);
+      await dragHandle(page, 300);
+      await expect(sheet).toHaveCount(0);
+      await expect(button).toBeFocused();
+    });
+
+    test("a short drag springs back and the sheet stays open", async ({ page }) => {
+      await openFirstTerm(page);
+      const sheet = proofSheet(page);
+      await expect.poll(() => lowerEdge(sheet)).toBe(800);
+      await dragHandle(page, 20);
+      await expect(sheet).toBeVisible();
+      await expect.poll(() => lowerEdge(sheet)).toBe(800);
+    });
+  });
+});
+
+test("journey: axe clean with a proof sheet open", async ({ page }) => {
+  await openFirstTerm(page);
+  expect(await blockingViolations(page)).toEqual([]);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
 });
 
 test.describe("questions", () => {
@@ -565,7 +815,7 @@ test("journey: axe clean on questions and an open source", async ({ page }, test
   expect(await blocking()).toEqual([]);
 
   await claimButtons(card, "term").first().click();
-  await expect(page.locator("mark")).toBeVisible();
+  await expect(proofSheet(page).locator("mark")).toBeVisible();
   expect(await blocking()).toEqual([]);
   expect(await fitsScreen()).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("evidence-open.png"), fullPage: true });
@@ -619,10 +869,15 @@ test.describe("questions about the offers", () => {
       1,
     );
 
+    await expect(claim).toHaveAttribute("aria-haspopup", "dialog");
     await claim.click();
-    await expect(claim).toHaveAttribute("aria-expanded", "true");
-    await expect(answer.locator("mark")).toBeVisible();
-    expect(((await answer.locator("mark").textContent()) ?? "").length).toBeGreaterThan(0);
+    await expect(proofSheet(page).locator("mark")).toBeVisible();
+    expect(((await proofSheet(page).locator("mark").textContent()) ?? "").length).toBeGreaterThan(
+      0,
+    );
+    await page.keyboard.press("Escape");
+    await expect(proofSheet(page)).toHaveCount(0);
+    await expect(claim).toBeFocused();
 
     await askAbout(page, CRYPTO_QUESTION);
     await expect(
@@ -642,7 +897,7 @@ test.describe("questions about the offers", () => {
 
     // The first answer's claim still opens its source after the reload.
     await answerTo(page, PENALTY_QUESTION).locator("[data-claim-kind=term] > button").click();
-    await expect(answerTo(page, PENALTY_QUESTION).locator("mark")).toBeVisible();
+    await expect(proofSheet(page).locator("mark")).toBeVisible();
   });
 
   test("a payment simulation is a claim whose source lists the figures", async ({ page }) => {
@@ -653,12 +908,15 @@ test.describe("questions about the offers", () => {
     const claim = answer.locator("[data-claim-kind=fact] > button");
     await expect(claim).toHaveCount(1);
     await claim.click();
-    const panel = answer.locator(`[id="${await claim.getAttribute("aria-controls")}"]`);
-    await expect(panel.getByText("Extra each month")).toBeVisible();
-    await expect(panel.getByText("Monthly payment")).toBeVisible();
-    await expect(panel.getByText("Months to pay off")).toBeVisible();
-    await expect(panel.getByText("Total interest")).toBeVisible();
-    await expect(panel.locator("mark")).toHaveCount(0);
+    const sheet = proofSheet(page);
+    await expect(sheet.getByText("Extra each month")).toBeVisible();
+    await expect(sheet.getByText("Monthly payment")).toBeVisible();
+    await expect(sheet.getByText("Months to pay off")).toBeVisible();
+    await expect(sheet.getByText("Total interest")).toBeVisible();
+    await expect(
+      sheet.getByText("These figures were calculated from the offer's rate"),
+    ).toBeVisible();
+    await expect(sheet.locator("mark")).toHaveCount(0);
   });
 
   test("the question is shown as plain text and personal details are masked", async ({ page }) => {
@@ -791,9 +1049,11 @@ test("journey: axe clean with an answer and its source open", async ({ page }, t
   await askAbout(page, PENALTY_QUESTION);
   const answer = answerTo(page, PENALTY_QUESTION);
   await answer.locator("[data-claim-kind=term] > button").click();
-  await expect(answer.locator("mark")).toBeVisible();
+  await expect(proofSheet(page).locator("mark")).toBeVisible();
   expect(await blocking()).toEqual([]);
   expect(await fitsScreen()).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(proofSheet(page)).toHaveCount(0);
 
   await askAbout(page, CRYPTO_QUESTION);
   await expect(answerTo(page, CRYPTO_QUESTION).getByText("The documents don't say.")).toBeVisible();
