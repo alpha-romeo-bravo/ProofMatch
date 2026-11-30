@@ -1,14 +1,11 @@
 import { apiBaseUrl } from "@/lib/api/baseUrl";
 import { forwardRequestHeaders, forwardResponseHeaders } from "@/lib/proxy/forwardHeaders";
-import { upstreamPath } from "@/lib/proxy/upstreamPath";
+import { timeoutFor, upstreamPath } from "@/lib/proxy/upstreamPath";
 
 // Streams must reach the browser as they are produced, so this runs on the
 // Node runtime, is never cached, and passes bodies through without buffering.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-/** Longest wait for the API to start answering, and for a whole non-stream call. */
-const API_TIMEOUT_MS = 10_000;
 
 const PROBLEM_TYPE = "application/problem+json";
 
@@ -42,6 +39,7 @@ async function proxy(request: Request, segments: string[]): Promise<Response> {
   if (!base) return problem(503, "api_unavailable", "The service is unavailable", requestId);
 
   const isStream = segments[segments.length - 1] === "events";
+  const timeoutMs = timeoutFor(request.method, segments);
   const search = new URL(request.url).search;
   const target = new URL(`${path}${search}`, base);
 
@@ -53,8 +51,8 @@ async function proxy(request: Request, segments: string[]): Promise<Response> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   request.signal.addEventListener("abort", abort, { once: true });
-  const headerTimer = setTimeout(abort, API_TIMEOUT_MS);
-  const totalTimer = isStream ? undefined : setTimeout(abort, API_TIMEOUT_MS);
+  const headerTimer = setTimeout(abort, timeoutMs);
+  const totalTimer = isStream ? undefined : setTimeout(abort, timeoutMs);
   const cleanUp = () => {
     clearTimeout(headerTimer);
     if (totalTimer !== undefined) clearTimeout(totalTimer);

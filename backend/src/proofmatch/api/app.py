@@ -17,6 +17,7 @@ from proofmatch.api.middleware import (
     UnhandledErrorMiddleware,
 )
 from proofmatch.api.openapi import register_run_event_schemas
+from proofmatch.api.questions import build_questions_router
 from proofmatch.api.runs import build_runs_router
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.config.settings import Settings
@@ -49,5 +50,6 @@ def create_app(
     app.include_router(build_answers_router())
     app.include_router(build_events_router())
     app.include_router(build_evidence_router())
+    app.include_router(build_questions_router())
     register_run_event_schemas(app)
     return app

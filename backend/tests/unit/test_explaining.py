@@ -689,6 +689,33 @@ async def test_a_passage_of_another_offer_is_a_bad_reference() -> None:
     assert model.judges == []
 
 
+async def test_a_claim_citing_a_twin_offers_passage_is_a_bad_reference() -> None:
+    class FirstSearchFails(Passages):
+        """Two offers of one product version; the search for the first one fails."""
+
+        async def for_offer(self, product_version_id: uuid.UUID) -> RetrievalResult:
+            if not self.calls:
+                self.calls.append(product_version_id)
+                raise RuntimeError("the search failed")
+            return await super().for_offer(product_version_id)
+
+    twin = ExplainOffer(
+        quote_id=quote_id(2),
+        product_version_id=version_id(1),
+        facts=facts(2),
+        components=COMPONENTS[2],
+    )
+    # The passages are numbered over the whole request, so the second offer's first is c1.
+    model = Model(explain=scripted(entry("o1", [term(first_sentence(1, 1), "c1")])))
+
+    outcome = await explain(model, FirstSearchFails(), offers=[offer(1), twin])
+
+    assert reasons(outcome) == [(quote_id(1), "term", "bad_reference")]
+    assert kinds(outcome, 1) == ["fact"] * 8 + ["rationale"]
+    assert outcome.degraded == []
+    assert model.judges == []
+
+
 @pytest.mark.parametrize("ref", ["c99", "c0", "x1", "", "c1 "])
 async def test_a_passage_that_does_not_exist_is_a_bad_reference(ref: str) -> None:
     model = Model(explain=scripted(entry("o1", [term("A fee applies.", ref)])))
@@ -1186,6 +1213,12 @@ PASSAGE_FORMS = [
     "offer_o1_passage_c1",
     "Offer-O1-Passage-C1",
     "offer o2 passage c1",
+    "passage c1 offer o1",
+    "passage_c1_offer_o1",
+    "Passage-C1-Offer-O1",
+    "c1 offer o1",
+    "C1_OFFER_O1",
+    "c1 offer o2",
 ]
 
 
@@ -1209,6 +1242,12 @@ async def test_a_passage_named_with_its_label_prefix_is_still_that_passage(ref: 
         "passage c1 extra",
         "c1x",
         "pc1",
+        "c1 offer",
+        "c1 o1",
+        "c1 offer o1 extra",
+        "offer o1",
+        "c1c2",
+        "offer o1 c1 offer o1",
     ],
 )
 async def test_a_passage_name_that_is_not_exactly_a_short_name_is_a_bad_reference(

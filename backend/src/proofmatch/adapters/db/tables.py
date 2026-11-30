@@ -25,6 +25,7 @@ __all__ = [
     "claims",
     "document_chunks",
     "exclusions",
+    "follow_ups",
     "llm_calls",
     "loan_products",
     "metadata",
@@ -270,5 +271,25 @@ claims = Table(
     Column("verdict", Text, nullable=False),
     Column("block_reason", Text),
     Column("verifier_version", Text, nullable=False),
+    Column("follow_up_id", UUID(as_uuid=True)),
+    Column("simulation", JSONB(none_as_null=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+)
+
+follow_ups = Table(
+    "follow_ups",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("idempotency_key", Text, nullable=False),
+    Column("request_hash", Text, nullable=False),
+    Column("question_redacted", Text, nullable=False),
+    Column("redaction_summary", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("status", Text, nullable=False),
+    Column("reason", Text),
+    Column("answer", JSONB),
+    Column("tool_trace", JSONB),
+    Column("prompt_version", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+    Column("completed_at", DateTime(timezone=True)),
 )

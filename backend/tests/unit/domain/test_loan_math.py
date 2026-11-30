@@ -11,9 +11,11 @@ from hypothesis import strategies as st
 
 from proofmatch.domain.loan_math import (
     LoanFigures,
+    Payoff,
     apr_pct,
     fee_cents,
     monthly_payment_cents,
+    payoff_with_extra,
     price_loan,
 )
 from proofmatch.domain.money import round_half_up_cents
@@ -290,6 +292,93 @@ def test_higher_fee_never_lowers_the_apr_for_the_same_terms(
     high = price_loan(amount, rate, fee + D("1"), months)
     assert high.apr >= low.apr
     assert high.net_received_cents <= low.net_received_cents
+
+
+# --- payoff with extra payments -----------------------------------------------------------
+
+
+def test_payoff_without_extra_takes_the_scheduled_term() -> None:
+    payoff = payoff_with_extra(1_000_000, D("12"), 36, 0)
+
+    assert payoff.months_to_payoff == 36
+    quote_interest = monthly_payment_cents(1_000_000, D("12"), 36) * 36 - 1_000_000
+    assert abs(payoff.total_interest_cents - quote_interest) <= 36
+
+
+def test_payoff_with_extra_documented_vector() -> None:
+    payoff = payoff_with_extra(1_000_000, D("12"), 36, 10_000)
+
+    assert payoff.months_to_payoff == 27
+    assert payoff.total_interest_cents == 143_093
+    assert type(payoff.months_to_payoff) is int
+    assert type(payoff.total_interest_cents) is int
+
+
+def test_payoff_at_a_zero_rate_has_no_interest() -> None:
+    assert payoff_with_extra(1_200_000, D("0"), 12, 0) == Payoff(12, 0)
+    assert payoff_with_extra(1_200_000, D("0"), 12, 100_000) == Payoff(6, 0)
+
+
+def test_extra_larger_than_the_balance_pays_off_in_one_month() -> None:
+    payoff = payoff_with_extra(100_000, D("12"), 24, 10_000_000)
+
+    assert payoff.months_to_payoff == 1
+    assert payoff.total_interest_cents == 1_000
+
+
+def test_payoff_figures_are_frozen() -> None:
+    payoff = payoff_with_extra(100_000, D("12"), 24, 0)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        payoff.months_to_payoff = 1  # type: ignore[misc]
+
+
+def test_payoff_rejects_bad_inputs() -> None:
+    with pytest.raises(ValueError, match="principal_cents"):
+        payoff_with_extra(0, D("12"), 36, 0)
+    with pytest.raises(ValueError, match="months"):
+        payoff_with_extra(100_000, D("12"), 0, 0)
+    with pytest.raises(ValueError, match="extra_monthly_cents"):
+        payoff_with_extra(100_000, D("12"), 36, -1)
+    with pytest.raises(ValueError, match="annual_rate_pct"):
+        payoff_with_extra(100_000, D("-1"), 36, 0)
+
+
+@settings(max_examples=200, deadline=None)
+@given(amounts, rates, terms)
+def test_payoff_without_extra_matches_the_quote(amount: int, rate: Decimal, months: int) -> None:
+    payoff = payoff_with_extra(amount, rate, months, 0)
+    quote_interest = monthly_payment_cents(amount, rate, months) * months - amount
+
+    assert payoff.months_to_payoff == months
+    # Each month's rounding, up to a cent between the payment and the interest, carries
+    # forward at the monthly rate, so the gap is at most the future value of one cent a month.
+    monthly_rate = rate / 1200
+    growth = sum((1 + monthly_rate) ** k for k in range(months))
+    assert abs(payoff.total_interest_cents - quote_interest) <= growth
+
+
+@settings(max_examples=200, deadline=None)
+@given(amounts, rates, terms, st.integers(min_value=0, max_value=200_000), st.integers(1, 100_000))
+def test_more_extra_never_takes_longer_or_costs_more(
+    amount: int, rate: Decimal, months: int, extra: int, more: int
+) -> None:
+    base = payoff_with_extra(amount, rate, months, extra)
+    faster = payoff_with_extra(amount, rate, months, extra + more)
+
+    assert faster.months_to_payoff <= base.months_to_payoff <= months
+    assert faster.total_interest_cents <= base.total_interest_cents
+
+
+@settings(max_examples=100, deadline=None)
+@given(amounts, rates, terms, st.integers(min_value=1, max_value=200_000))
+def test_extra_payments_shorten_the_loan_and_never_add_interest(
+    amount: int, rate: Decimal, months: int, extra: int
+) -> None:
+    scheduled = payoff_with_extra(amount, rate, months, 0)
+    quicker = payoff_with_extra(amount, rate, months, extra)
+
+    assert quicker.months_to_payoff <= scheduled.months_to_payoff
+    assert quicker.total_interest_cents <= scheduled.total_interest_cents
 
 
 # --- no floats in the domain --------------------------------------------------------------

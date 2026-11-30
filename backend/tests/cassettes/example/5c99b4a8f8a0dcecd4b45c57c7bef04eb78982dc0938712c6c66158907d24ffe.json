@@ -47,7 +47,7 @@
     "untrusted": [
       [
         "claim t1 cites c1",
-        "Statement: Loan amount ranges from $2,500 to $25,000.\nQuote: Loan amount: $2,500 to $25,000."
+        "Statement: Loan amounts range from $2,500 to $25,000.\nQuote: Loan amount: $2,500 to $25,000."
       ],
       [
         "claim t2 cites c2",
@@ -91,7 +91,7 @@
       ]
     ]
   },
-  "request_sha256": "f9ffb7868745de7c14129f5bed83f85aa12b707502d75e6f74fe07b80a043ef5",
+  "request_sha256": "5c99b4a8f8a0dcecd4b45c57c7bef04eb78982dc0938712c6c66158907d24ffe",
   "result": {
     "data": {
       "verdicts": [

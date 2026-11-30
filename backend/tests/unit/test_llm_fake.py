@@ -88,6 +88,10 @@ def test_an_empty_fault_setting_means_no_faults() -> None:
     assert parse_fake_faults("   ") == {}
 
 
+def test_a_fault_may_name_the_follow_up_purpose() -> None:
+    assert parse_fake_faults('{"followup": "unavailable"}') == {"followup": "unavailable"}
+
+
 def test_faults_parse_from_json() -> None:
     assert parse_fake_faults('{"extract": "unavailable", "judge": "refused"}') == {
         "extract": "unavailable",

@@ -15,7 +15,6 @@ rationale are withheld the same way. Both steps share one deadline.
 """
 
 import asyncio
-import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,6 +32,15 @@ from proofmatch.application.events import (
     verified_claim_out,
 )
 from proofmatch.application.extraction import PROMPT_ID as EXTRACT_PROMPT_ID
+from proofmatch.application.judging import (
+    JUDGE_PROMPT_ID,
+    JUDGE_SCHEMA,
+    JudgeOutput,
+    JudgePassage,
+    Verdict,
+    judge_request,
+    parse_verdicts,
+)
 from proofmatch.application.ports import (
     ClaimRecord,
     DailyCapReached,
@@ -44,6 +52,7 @@ from proofmatch.application.ports import (
     StructuredResult,
     UntrustedBlock,
 )
+from proofmatch.application.refs import OFFER_REF, PASSAGE_REF, short_name
 from proofmatch.application.retrieval import RetrievalResult
 from proofmatch.domain.claims import (
     OfferFacts,
@@ -87,7 +96,6 @@ __all__ = [
 ]
 
 DRAFT_PROMPT_ID: Final = "explain.v1"
-JUDGE_PROMPT_ID: Final = "judge.v1"
 #: Names the prompt texts a run's explanation was made with.
 PROMPT_VERSION: Final = f"{EXTRACT_PROMPT_ID}+{DRAFT_PROMPT_ID}+{JUDGE_PROMPT_ID}"
 
@@ -95,7 +103,6 @@ PROMPT_VERSION: Final = f"{EXTRACT_PROMPT_ID}+{DRAFT_PROMPT_ID}+{JUDGE_PROMPT_ID
 MAX_OFFERS: Final = 3
 _MAX_TERM_CLAIMS: Final = 3
 _DRAFT_MAX_OUTPUT_TOKENS: Final = 4096
-_JUDGE_MAX_OUTPUT_TOKENS: Final = 1024
 #: Time beyond a call's own limit before a stuck provider is given up on.
 _STUCK_GRACE_S: Final = 1.0
 
@@ -107,21 +114,6 @@ JUDGE_UNAVAILABLE: Final = "judge_unavailable"
 type DraftFailure = Literal["model_unavailable", "daily_cap_reached"]
 
 _log = structlog.get_logger(__name__)
-
-# The model sees each block's label ("offer o1 passage c3") and may repeat it with the words
-# around the short name. Only that optional prefix is accepted; the rest must be the exact short
-# name, so anything else stays unknown.
-_OFFER_REF: Final = re.compile(r"(?:offer[ _-]*)?(o\d+)", re.IGNORECASE)
-_PASSAGE_REF: Final = re.compile(
-    r"(?:(?:offer[ _-]*o\d+[ _-]*)?passage[ _-]*)?(c\d+)", re.IGNORECASE
-)
-_CLAIM_REF: Final = re.compile(r"(?:claim[ _-]*)?(t\d+)(?:[ _-]*cites[ _-]*c\d+)?", re.IGNORECASE)
-
-
-def _short_name(pattern: re.Pattern[str], ref: str) -> str:
-    """The short name inside ``ref``, or ``ref`` itself when it is not written in a known way."""
-    found = pattern.fullmatch(ref)
-    return found.group(1).lower() if found else ref
 
 
 class _Strict(BaseModel):
@@ -148,18 +140,6 @@ class ExplanationOutput(_Strict):
     """The model's whole drafting answer. Unverified."""
 
     offers: list[OfferDraft] = Field(max_length=MAX_OFFERS)
-
-
-class JudgeVerdict(_Strict):
-    claim: str
-    verdict: Literal["supported", "unsupported", "contradicted"]
-    conflicting_passage: str | None
-
-
-class JudgeOutput(_Strict):
-    """The judge's whole answer: one verdict for each claim it was shown. Unverified."""
-
-    verdicts: list[JudgeVerdict]
 
 
 #: The drafting answer's JSON schema, written out in the plain subset the live model accepts;
@@ -202,36 +182,6 @@ EXPLANATION_SCHEMA: Final[Mapping[str, Any]] = {
         }
     },
     "required": ["offers"],
-    "additionalProperties": False,
-}
-
-#: The judge's answer schema, in the same plain subset; a test keeps it in step with
-#: ``JudgeOutput``.
-JUDGE_SCHEMA: Final[Mapping[str, Any]] = {
-    "type": "object",
-    "properties": {
-        "verdicts": {
-            "type": "array",
-            "description": "One verdict for each claim.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "claim": {"type": "string", "description": "The claim's short name."},
-                    "verdict": {
-                        "type": "string",
-                        "description": "supported, unsupported or contradicted.",
-                    },
-                    "conflicting_passage": {
-                        "type": ["string", "null"],
-                        "description": "The passage that contradicts the claim, else null.",
-                    },
-                },
-                "required": ["claim", "verdict", "conflicting_passage"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["verdicts"],
     "additionalProperties": False,
 }
 
@@ -312,11 +262,8 @@ class Explainer:
         judge_timeout_s: float = 10.0,
     ) -> None:
         draft_sections = split_sections(load_prompt(DRAFT_PROMPT_ID).text)
-        judge_sections = split_sections(load_prompt(JUDGE_PROMPT_ID).text)
         self._draft_system = draft_sections["system"]
         self._draft_instructions = draft_sections["instructions"]
-        self._judge_system = judge_sections["system"]
-        self._judge_instructions = judge_sections["instructions"]
         self._llm = llm
         self._passages = passages
         self._model = model
@@ -424,7 +371,7 @@ class Explainer:
             _log.warning("explanation.schema_violation", stage="draft")
             return None
         offers = [
-            offer.model_copy(update={"offer": _short_name(_OFFER_REF, offer.offer)})
+            offer.model_copy(update={"offer": short_name(OFFER_REF, offer.offer)})
             for offer in output.offers
         ]
         names = [offer.offer for offer in offers]
@@ -522,8 +469,10 @@ class Explainer:
             if draft is None:
                 continue
             for claim in draft.term_claims:
-                chunk_id = by_ref.get(_short_name(_PASSAGE_REF, claim.passage))
-                if chunk_id is None:
+                chunk_id = by_ref.get(short_name(PASSAGE_REF, claim.passage))
+                # The judge is shown only this offer's passages, so a claim may cite only those,
+                # even when another offer is of the same product version.
+                if chunk_id is None or chunk_id not in {p.chunk_id for p in found}:
                     plan.terms.append(
                         BlockedClaim(offer.quote_id, "term", BlockReason.BAD_REFERENCE)
                     )
@@ -541,89 +490,31 @@ class Explainer:
             )
         return plans
 
-    def _judge_request(
-        self, run_id: UUID, plan: _Plan, pending: Sequence[PendingClaim], timeout_s: float
-    ) -> StructuredRequest:
-        local = {p.chunk_id: f"c{index}" for index, p in enumerate(plan.passages, start=1)}
-        content = {p.chunk_id: p.content for p in plan.passages}
-        blocks: list[UntrustedBlock] = []
-        for index, claim in enumerate(pending, start=1):
-            assert claim.chunk_id is not None  # noqa: S101
-            assert claim.evidence_start is not None and claim.evidence_end is not None  # noqa: S101
-            quote = " ".join(
-                content[claim.chunk_id][claim.evidence_start : claim.evidence_end].split()
-            )
-            blocks.append(
-                UntrustedBlock(
-                    f"claim t{index} cites {local[claim.chunk_id]}",
-                    f"Statement: {claim.text}\nQuote: {quote}",
-                )
-            )
-        blocks.extend(
-            UntrustedBlock(f"passage c{index}", p.content)
-            for index, p in enumerate(plan.passages, start=1)
-        )
-        return StructuredRequest(
-            purpose="judge",
-            prompt_id=JUDGE_PROMPT_ID,
-            model=self._judge_model,
-            system=self._judge_system,
-            instructions=self._judge_instructions,
-            untrusted=tuple(blocks),
-            schema=JUDGE_SCHEMA,
-            max_output_tokens=_JUDGE_MAX_OUTPUT_TOKENS,
-            timeout_s=timeout_s,
-            run_id=run_id,
-        )
-
-    async def _judge(
-        self, run_id: UUID, plan: _Plan, deadline_at: float
-    ) -> list[Literal["supported", "unsupported", "contradicted"]] | None:
+    async def _judge(self, run_id: UUID, plan: _Plan, deadline_at: float) -> list[Verdict] | None:
         """One verdict for each pending term claim of the offer, in order, or ``None`` when the
         judge could not be used (any error, timeout or answer that breaks its rules)."""
         pending = [t for t in plan.terms if isinstance(t, PendingClaim)]
+        passages = [JudgePassage(p.chunk_id, p.content) for p in plan.passages]
         try:
             result = await self._generate(
                 deadline_at,
                 self._judge_timeout_s,
-                lambda timeout_s: self._judge_request(run_id, plan, pending, timeout_s),
+                lambda timeout_s: judge_request(
+                    run_id, pending, passages, model=self._judge_model, timeout_s=timeout_s
+                ),
             )
         except (LLMError, TimeoutError):
             return None
-        return self._parse_verdicts(result, len(pending), len(plan.passages))
-
-    @staticmethod
-    def _parse_verdicts(
-        result: StructuredResult, claim_count: int, passage_count: int
-    ) -> list[Literal["supported", "unsupported", "contradicted"]] | None:
-        try:
-            output = JudgeOutput.model_validate(dict(result.data))
-        except ValidationError:
+        verdicts = parse_verdicts(result.data, len(pending), len(plan.passages))
+        if verdicts is None:
+            # Only the fact is logged: the model's text is never repeated.
             _log.warning("explanation.schema_violation", stage="judge")
-            return None
-        by_claim = {_short_name(_CLAIM_REF, item.claim): item for item in output.verdicts}
-        wanted = {f"t{index}" for index in range(1, claim_count + 1)}
-        passages = {f"c{index}" for index in range(1, passage_count + 1)}
-        ordered = [f"t{index}" for index in range(1, claim_count + 1)]
-        valid = (
-            len(output.verdicts) == claim_count
-            and set(by_claim) == wanted
-            and all(
-                (_short_name(_PASSAGE_REF, item.conflicting_passage or "") in passages)
-                if item.verdict == "contradicted"
-                else item.conflicting_passage is None
-                for item in output.verdicts
-            )
-        )
-        if not valid:
-            _log.warning("explanation.schema_violation", stage="judge")
-            return None
-        return [by_claim[ref].verdict for ref in ordered]
+        return verdicts
 
     @staticmethod
     def _resolve(
         plan: _Plan,
-        verdicts: list[Literal["supported", "unsupported", "contradicted"]] | None,
+        verdicts: list[Verdict] | None,
         judged: bool,
     ) -> tuple[list[VerifiedClaim], list[BlockedClaim], VerifiedClaim | None]:
         """The term claims shown, every claim blocked and the model rationale if it is shown."""

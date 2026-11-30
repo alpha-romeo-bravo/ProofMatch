@@ -16,10 +16,14 @@ from proofmatch.domain.claims import (
     OfferFacts,
     VerifiedClaim,
     fact_claims,
+    fact_claims_for,
     field_evidence,
     ranking_factors,
+    simulation_claim,
+    simulation_evidence,
     template_rationale,
 )
+from proofmatch.domain.followup import Simulation
 from proofmatch.domain.loan_math import LoanFigures, price_loan
 
 D = Decimal
@@ -204,6 +208,35 @@ def test_fact_claims_carry_no_evidence_and_belong_to_the_quote() -> None:
         assert claim.chunk_id is None
         assert claim.evidence_start is None
         assert claim.evidence_end is None
+
+
+def test_chosen_fact_kinds_give_those_claims_in_display_order_once_each() -> None:
+    facts_ = facts(penalty=True, late_fee=1_500)
+    everything = fact_claims(facts_)
+
+    chosen = fact_claims_for(
+        facts_, [FactKind.LATE_FEE, FactKind.APR, FactKind.LATE_FEE, FactKind.TERM]
+    )
+
+    assert [claim.field_ref for claim in chosen] == [
+        "quote.apr",
+        "quote.term_months",
+        "product.late_fee_cents",
+    ]
+    assert [claim.text for claim in chosen] == [
+        everything[0].text,
+        everything[2].text,
+        everything[7].text,
+    ]
+    assert all(claim.kind == "fact" and claim.quote_id == QUOTE_ID for claim in chosen)
+    assert len({claim.claim_id for claim in chosen}) == 3
+
+
+def test_no_chosen_fact_kind_gives_no_claims_and_all_of_them_give_all() -> None:
+    assert fact_claims_for(facts(), []) == []
+    assert [c.field_ref for c in fact_claims_for(facts(), set(FactKind))] == [
+        c.field_ref for c in fact_claims(facts())
+    ]
 
 
 def test_fact_claims_for_a_free_loan_with_no_penalties() -> None:
@@ -401,3 +434,143 @@ def test_the_value_of_a_fact_is_the_value_in_its_sentence(offer: OfferFacts) -> 
 
 def test_ranking_component_names_are_the_four_ranker_components_in_order() -> None:
     assert RANKING_COMPONENT_NAMES == ("cost", "affordability", "term_fit", "certainty")
+
+
+# --- simulation claim ---------------------------------------------------------------------
+
+
+def simulation(
+    *,
+    term: int = 36,
+    extra: int = 0,
+    payment: int = 33_214,
+    months: int = 36,
+    interest: int = 195_504,
+    term_changed: bool = False,
+) -> Simulation:
+    return Simulation(
+        term_months=term,
+        extra_monthly_cents=extra,
+        monthly_payment_cents=payment,
+        months_to_payoff=months,
+        total_interest_cents=interest,
+        term_changed=term_changed,
+    )
+
+
+def test_a_term_only_simulation_states_the_payment_and_the_interest() -> None:
+    claim = simulation_claim(
+        QUOTE_ID,
+        simulation(term=48, payment=26_332, months=48, interest=263_936, term_changed=True),
+    )
+
+    assert claim.text == (
+        "At the same rate over 48 months, the monthly payment would be $263.32 "
+        "and interest would come to $2,639.36."
+    )
+
+
+def test_an_extra_payment_simulation_states_the_months_and_the_interest() -> None:
+    claim = simulation_claim(QUOTE_ID, simulation(extra=10_000, months=27, interest=143_093))
+
+    assert claim.text == (
+        "At the same rate, paying $100.00 more each month would pay the loan off "
+        "in 27 months, with interest of $1,430.93."
+    )
+
+
+def test_a_simulation_with_both_states_the_term_the_extra_and_the_result() -> None:
+    claim = simulation_claim(
+        QUOTE_ID,
+        simulation(term=48, extra=5_000, months=41, interest=210_000, term_changed=True),
+    )
+
+    assert claim.text == (
+        "At the same rate over 48 months, paying $50.00 more each month would pay the loan "
+        "off in 41 months, with interest of $2,100.00."
+    )
+
+
+def test_a_single_month_is_not_pluralised() -> None:
+    claim = simulation_claim(QUOTE_ID, simulation(extra=5_000_000, months=1, interest=1_000))
+
+    assert "off in 1 month, with" in claim.text
+
+
+def test_a_one_month_term_is_not_pluralised() -> None:
+    claim = simulation_claim(
+        QUOTE_ID, simulation(term=1, payment=100_000, months=1, interest=1_000, term_changed=True)
+    )
+
+    assert claim.text.startswith("At the same rate over 1 month, the monthly payment")
+
+
+def test_the_simulation_claim_is_a_sealed_fact_about_the_quote() -> None:
+    claim = simulation_claim(QUOTE_ID, simulation(extra=10_000, months=27, interest=143_093))
+
+    assert isinstance(claim, VerifiedClaim)
+    assert claim.kind == "fact"
+    assert claim.field_ref == "simulation"
+    assert claim.quote_id == QUOTE_ID
+    assert (claim.chunk_id, claim.evidence_start, claim.evidence_end) == (None, None, None)
+    with pytest.raises(TypeError):
+        claim.text = "changed"
+    assert simulation_claim(QUOTE_ID, simulation(extra=1)).claim_id != claim.claim_id
+
+
+@pytest.mark.parametrize(
+    "sim",
+    [
+        simulation(term=48, payment=26_332, months=48, interest=263_936, term_changed=True),
+        simulation(extra=10_000, months=27, interest=143_093),
+        simulation(term=60, extra=5_000, months=51, interest=300_000, term_changed=True),
+    ],
+)
+def test_the_simulation_text_holds_only_the_servers_figures(sim: Simulation) -> None:
+    text = simulation_claim(QUOTE_ID, sim).text
+    allowed = {
+        sim.term_months,
+        sim.months_to_payoff,
+        *((sim.monthly_payment_cents,) if sim.extra_monthly_cents == 0 else ()),
+        *((sim.extra_monthly_cents,) if sim.extra_monthly_cents else ()),
+        sim.total_interest_cents,
+    }
+    written = set()
+    for amount in re.findall(r"\$([\d,]+\.\d{2})", text):
+        written.add(int(amount.replace(",", "").replace(".", "")))
+    text_without_money = re.sub(r"\$[\d,]+\.\d{2}", "", text)
+    written.update(int(number) for number in re.findall(r"\d+", text_without_money))
+
+    assert written <= allowed
+
+
+def test_simulation_evidence_words_the_figures_with_the_same_money_format_as_the_sentence() -> None:
+    evidence = simulation_evidence(
+        simulation(
+            term=48, extra=5_000, payment=26_332, months=41, interest=210_000, term_changed=True
+        )
+    )
+
+    assert evidence.term_months == 48
+    assert evidence.extra_monthly_text == "$50.00"
+    assert evidence.monthly_payment_text == "$263.32"
+    assert evidence.months_to_payoff == 41
+    assert evidence.total_interest_text == "$2,100.00"
+
+
+def test_simulation_evidence_of_no_extra_payment_is_zero_dollars() -> None:
+    evidence = simulation_evidence(simulation(term=60, payment=21_000, months=60, interest=1))
+
+    assert evidence.extra_monthly_text == "$0.00"
+    assert evidence.total_interest_text == "$0.01"
+
+
+def test_every_figure_of_the_evidence_appears_in_the_claim_sentence() -> None:
+    sim = simulation(extra=10_000, months=27, interest=143_093)
+
+    text = simulation_claim(QUOTE_ID, sim).text
+    evidence = simulation_evidence(sim)
+
+    assert evidence.extra_monthly_text in text
+    assert evidence.total_interest_text in text
+    assert f"{evidence.months_to_payoff} months" in text

@@ -147,6 +147,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Questions
+         * @description The questions of the run that were answered, oldest first.
+         */
+        get: operations["list_questions_v1_runs__run_id__questions_get"];
+        put?: never;
+        /**
+         * Ask Question
+         * @description Ask a question about a run that finished with offers. It is answered with verified
+         *     claims or a fixed sentence; the same key and question again returns the same answer.
+         */
+        post: operations["ask_question_v1_runs__run_id__questions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -314,6 +339,19 @@ export interface components {
             loc: (string | number)[];
             /** Type */
             type: string;
+        };
+        /**
+         * FollowUpOfferClaims
+         * @description The claims shown about one offer.
+         */
+        FollowUpOfferClaims: {
+            /** Claims */
+            claims: components["schemas"]["VerifiedClaimOut"][];
+            /**
+             * Quote Id
+             * Format: uuid
+             */
+            quote_id: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -657,6 +695,50 @@ export interface components {
          * @enum {string}
          */
         Purpose: "debt_consolidation" | "home_improvement" | "major_purchase" | "medical" | "other";
+        /**
+         * QuestionAnswer
+         * @description How a question ended.
+         *
+         *     ``question`` is what the person wrote with personal details masked; ``message`` is a fixed
+         *     sentence for a question that was not answered; ``offers`` hold only claims that passed
+         *     verification, grouped by offer in rank order; ``removed`` counts the claims that did not.
+         */
+        QuestionAnswer: {
+            /** Message */
+            message: string | null;
+            /** Offers */
+            offers: components["schemas"]["FollowUpOfferClaims"][];
+            /** Question */
+            question: string;
+            /**
+             * Question Id
+             * Format: uuid
+             */
+            question_id: string;
+            /** Redaction */
+            redaction: components["schemas"]["RedactionType"][];
+            /** Removed */
+            removed: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "answered" | "not_found" | "unverified";
+        };
+        /** QuestionList */
+        QuestionList: {
+            /** Questions */
+            questions: components["schemas"]["QuestionAnswer"][];
+        };
+        /**
+         * QuestionRequest
+         * @description The question, 1 to 500 characters. The service checks its length, so that a refusal has
+         *     a code of its own.
+         */
+        QuestionRequest: {
+            /** Question */
+            question: string;
+        };
         /** RankingComponent */
         RankingComponent: {
             /**
@@ -847,6 +929,27 @@ export interface components {
              * @enum {string}
              */
             type: "run.status";
+        };
+        /**
+         * SimulationEvidence
+         * @description A simulation: the figures the server worked out for it, worded by the server.
+         */
+        SimulationEvidence: {
+            /** Extra Monthly Text */
+            extra_monthly_text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "simulation";
+            /** Monthly Payment Text */
+            monthly_payment_text: string;
+            /** Months To Payoff */
+            months_to_payoff: number;
+            /** Term Months */
+            term_months: number;
+            /** Total Interest Text */
+            total_interest_text: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -1191,7 +1294,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FieldEvidence"] | components["schemas"]["PassageEvidence"] | components["schemas"]["RankingEvidence"];
+                    "application/json": components["schemas"]["FieldEvidence"] | components["schemas"]["PassageEvidence"] | components["schemas"]["RankingEvidence"] | components["schemas"]["SimulationEvidence"];
                 };
             };
             /** @description The evidence has not changed */
@@ -1261,6 +1364,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_questions_v1_runs__run_id__questions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionList"];
+                };
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ask_question_v1_runs__run_id__questions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuestionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionAnswer"];
+                };
+            };
+            /** @description Missing or malformed Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The run has no offers to ask about, a question is still being answered, or the run has had all the questions it may have */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Invalid message or reused Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };

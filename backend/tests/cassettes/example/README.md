@@ -2,8 +2,9 @@
 
 These files are recorded answers of the live model to the synthetic example request: the
 message "I want $8,000 to pay off two cards..." run through the whole pipeline against the
-seeded catalog. The replay test (`tests/integration/test_replay_example.py`) answers every model
-call of the same request from them, offline, in every integration run.
+seeded catalog, and two questions asked about the finished run. The replay test
+(`tests/integration/test_replay_example.py`) answers every model call of the same request and
+questions from them, offline, in every integration run.
 
 Each file is named by the SHA-256 of the request it answers: purpose, prompt, model, system text,
 instructions, untrusted blocks and answer schema. A change to any of those (a prompt, a schema,
@@ -23,4 +24,6 @@ run from the repository root:
 uv --directory backend run pytest -m live tests/integration/test_record_example.py -s
 ```
 
-The recording makes at most five real calls and prints only counts.
+The recording runs the request, then asks the finished run two questions: one the documents answer
+and one they do not. It makes at most nineteen real calls (five for the run, at most seven for
+each question) and prints only counts.

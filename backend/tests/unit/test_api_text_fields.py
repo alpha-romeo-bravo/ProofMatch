@@ -3,8 +3,9 @@
 The OpenAPI document is walked for every property that can hold a string, in every schema a
 response or event can use. Each such path must be listed below as ``server`` (written by the
 server: codes, ids, field references, templates, labels, rendered values), ``catalog`` (product
-document text served as it is stored) or ``verified`` (the one field that carries a claim's
-text). A new text field fails the test until somebody decides which it is.
+document text served as it is stored), ``user`` (redacted text the person wrote, echoed back to
+them) or ``verified`` (the one field that carries a claim's text). A new text field fails the test
+until somebody decides which it is.
 """
 
 import copy
@@ -21,7 +22,7 @@ from proofmatch.api.app import create_app
 from proofmatch.config.settings import Settings
 
 type Document = Mapping[str, Any]
-type Kind = Literal["server", "catalog", "verified"]
+type Kind = Literal["server", "catalog", "user", "verified"]
 
 _REF = "#/components/schemas/"
 _AUTOMATIC_FORMATS = {"uuid", "date-time"}
@@ -54,11 +55,15 @@ ALLOWED: dict[str, Kind] = {
     "ProblemDetails.request_id": "server",
     "ProblemDetails.title": "server",
     "ProblemDetails.type": "server",
+    "QuestionAnswer.message": "server",
     "RankingComponent.value": "server",
     "ReasonCount.reason_code": "server",
     "RunCompletedData.degraded_reasons[]": "server",
     "RunFailedData.code": "server",
     "RunSnapshotResponse.degraded_reasons[]": "server",
+    "SimulationEvidence.extra_monthly_text": "server",
+    "SimulationEvidence.monthly_payment_text": "server",
+    "SimulationEvidence.total_interest_text": "server",
     "ValidationError.loc[]": "server",
     "ValidationError.msg": "server",
     "ValidationError.type": "server",
@@ -73,6 +78,8 @@ ALLOWED: dict[str, Kind] = {
     "PassageEvidence.content": "catalog",
     "PassageEvidence.document_title": "catalog",
     "PassageEvidence.heading": "catalog",
+    # What the person wrote, with personal details masked, shown back to them.
+    "QuestionAnswer.question": "user",
     # The one field that carries model-written text, and only after verification.
     "VerifiedClaimOut.text": "verified",
 }
@@ -226,7 +233,18 @@ def test_only_the_text_of_a_verified_claim_is_verified() -> None:
     assert [path for path, kind in ALLOWED.items() if kind == "verified"] == [
         "VerifiedClaimOut.text"
     ]
-    assert set(ALLOWED.values()) <= {"server", "catalog", "verified"}
+    assert set(ALLOWED.values()) <= {"server", "catalog", "user", "verified"}
+
+
+def test_only_the_question_a_person_asked_is_their_own_text() -> None:
+    assert [path for path, kind in ALLOWED.items() if kind == "user"] == ["QuestionAnswer.question"]
+
+
+def test_the_wording_of_a_decline_and_of_a_simulation_is_written_by_the_server() -> None:
+    assert ALLOWED["QuestionAnswer.message"] == "server"
+    simulation = {path: kind for path, kind in ALLOWED.items() if path.startswith("SimulationEv")}
+    assert set(simulation.values()) == {"server"}
+    assert len(simulation) == 3
 
 
 # --- the guard itself ---------------------------------------------------------------------
@@ -303,6 +321,22 @@ def test_a_model_only_a_request_uses_is_not_walked() -> None:
 
     assert "_Nested.text" in paths
     assert "_Leaky.note" not in paths
+
+
+def test_a_new_field_on_the_answer_to_a_question_is_reported(document: Document) -> None:
+    changed = copy.deepcopy(dict(document))
+    changed["components"]["schemas"]["QuestionAnswer"]["properties"]["note"] = {"type": "string"}
+
+    assert unclassified(changed, ALLOWED) == {"QuestionAnswer.note"}
+
+
+def test_a_new_text_field_on_the_simulation_evidence_is_reported(document: Document) -> None:
+    changed = copy.deepcopy(dict(document))
+    changed["components"]["schemas"]["SimulationEvidence"]["properties"]["summary"] = {
+        "type": "string"
+    }
+
+    assert unclassified(changed, ALLOWED) == {"SimulationEvidence.summary"}
 
 
 def test_a_new_field_on_a_real_response_model_is_reported(document: Document) -> None:

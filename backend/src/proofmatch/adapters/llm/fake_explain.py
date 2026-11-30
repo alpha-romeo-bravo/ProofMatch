@@ -21,7 +21,7 @@ from typing import Any, Final
 
 from proofmatch.application.ports import StructuredRequest
 
-__all__ = ["explain_responder", "judge_responder"]
+__all__ = ["explain_responder", "first_sentence", "judge_responder"]
 
 _STATEMENT_MAX_CHARS: Final = 280
 _TERM_CLAIMS_PER_OFFER: Final = 2
@@ -43,7 +43,7 @@ def _collapse(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def _first_sentence(content: str) -> str:
+def first_sentence(content: str) -> str:
     collapsed = _collapse(content)
     sentence = _SENTENCE_END.split(collapsed, maxsplit=1)[0]
     if len(sentence) <= _STATEMENT_MAX_CHARS:
@@ -64,7 +64,7 @@ def explain_responder(request: StructuredRequest) -> Mapping[str, Any]:
     for position, (offer, passages) in enumerate(offers.items()):
         claims: list[dict[str, str]] = []
         for ref, content in passages:
-            sentence = _first_sentence(content)
+            sentence = first_sentence(content)
             if sentence and len(claims) < _TERM_CLAIMS_PER_OFFER:
                 claims.append({"statement": sentence, "passage": ref, "supporting_quote": sentence})
         answer.append(

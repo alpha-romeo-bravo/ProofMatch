@@ -22,6 +22,7 @@ from proofmatch.adapters.db.tables import (
 )
 from proofmatch.application.ports import (
     AnswerBasis,
+    ClaimRecord,
     CreateResult,
     IdempotencyConflict,
     NewEvent,
@@ -199,6 +200,32 @@ async def _append(
     return stored
 
 
+def claim_rows(
+    run_id: UUID, records: Sequence[ClaimRecord], follow_up_id: UUID | None = None
+) -> list[dict[str, Any]]:
+    """The rows of ``claims`` for ``records``; ``follow_up_id`` names the question they answer."""
+    return [
+        {
+            "id": item.claim_id,
+            "run_id": run_id,
+            "quote_id": item.quote_id,
+            "ordinal": item.ordinal,
+            "kind": item.kind,
+            "text": item.text,
+            "field_ref": item.field_ref,
+            "chunk_id": item.chunk_id,
+            "evidence_start": item.evidence_start,
+            "evidence_end": item.evidence_end,
+            "verdict": item.verdict,
+            "block_reason": item.block_reason,
+            "verifier_version": item.verifier_version,
+            "follow_up_id": follow_up_id,
+            "simulation": None if item.simulation is None else dict(item.simulation),
+        }
+        for item in records
+    ]
+
+
 async def _insert_records(
     connection: AsyncConnection, run_id: UUID, records: RunRecords | None
 ) -> dict[str, Any]:
@@ -285,27 +312,7 @@ async def _insert_records(
             ],
         )
     if records.claims:
-        await connection.execute(
-            insert(claims),
-            [
-                {
-                    "id": item.claim_id,
-                    "run_id": run_id,
-                    "quote_id": item.quote_id,
-                    "ordinal": item.ordinal,
-                    "kind": item.kind,
-                    "text": item.text,
-                    "field_ref": item.field_ref,
-                    "chunk_id": item.chunk_id,
-                    "evidence_start": item.evidence_start,
-                    "evidence_end": item.evidence_end,
-                    "verdict": item.verdict,
-                    "block_reason": item.block_reason,
-                    "verifier_version": item.verifier_version,
-                }
-                for item in records.claims
-            ],
-        )
+        await connection.execute(insert(claims), claim_rows(run_id, records.claims))
     return changes
 
 

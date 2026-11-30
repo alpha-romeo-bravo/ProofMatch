@@ -5,13 +5,14 @@ seal. Fact claims are written by the server from priced figures; term and ration
 issued by the verifier once a draft has passed every check. Nothing else can produce one.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final, Literal, Never, Self
 from uuid import UUID, uuid4
 
+from proofmatch.domain.followup import Simulation
 from proofmatch.domain.loan_math import LoanFigures
 from proofmatch.domain.money import MATH_CONTEXT
 
@@ -20,10 +21,14 @@ __all__ = [
     "ClaimKind",
     "FactKind",
     "OfferFacts",
+    "SimulationEvidenceText",
     "VerifiedClaim",
     "fact_claims",
+    "fact_claims_for",
     "field_evidence",
     "ranking_factors",
+    "simulation_claim",
+    "simulation_evidence",
     "template_rationale",
 ]
 
@@ -183,6 +188,58 @@ def fact_claims(facts: OfferFacts) -> list[VerifiedClaim]:
         _issue(quote_id=facts.quote_id, kind="fact", text=text, field_ref=field_ref)
         for text, field_ref in rows
     ]
+
+
+def fact_claims_for(facts: OfferFacts, kinds: Collection[FactKind]) -> list[VerifiedClaim]:
+    """The fact claims of the chosen kinds, in display order and once each, worded by the server."""
+    return [
+        claim for kind, claim in zip(FactKind, fact_claims(facts), strict=True) if kind in kinds
+    ]
+
+
+def _months(count: int) -> str:
+    return f"{count} month" if count == 1 else f"{count} months"
+
+
+def simulation_claim(quote_id: UUID, sim: Simulation) -> VerifiedClaim:
+    """The sentence for a payment simulation, worded by the server from the computed figures."""
+    interest = _dollars(sim.total_interest_cents)
+    if sim.extra_monthly_cents == 0:
+        text = (
+            f"At the same rate over {_months(sim.term_months)}, the monthly payment would be "
+            f"{_dollars(sim.monthly_payment_cents)} and interest would come to {interest}."
+        )
+    else:
+        scope = f" over {_months(sim.term_months)}" if sim.term_changed else ""
+        text = (
+            f"At the same rate{scope}, paying {_dollars(sim.extra_monthly_cents)} more each "
+            f"month would pay the loan off in {_months(sim.months_to_payoff)}, "
+            f"with interest of {interest}."
+        )
+    return _issue(quote_id=quote_id, kind="fact", text=text, field_ref="simulation")
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationEvidenceText:
+    """The figures behind a simulation sentence, worded as the sentence words them."""
+
+    term_months: int
+    extra_monthly_text: str
+    monthly_payment_text: str
+    months_to_payoff: int
+    total_interest_text: str
+
+
+def simulation_evidence(sim: Simulation) -> SimulationEvidenceText:
+    """What stands behind a simulation claim: the server's figures, money worded with the same
+    helper as the sentence, so the two cannot disagree."""
+    return SimulationEvidenceText(
+        term_months=sim.term_months,
+        extra_monthly_text=_dollars(sim.extra_monthly_cents),
+        monthly_payment_text=_dollars(sim.monthly_payment_cents),
+        months_to_payoff=sim.months_to_payoff,
+        total_interest_text=_dollars(sim.total_interest_cents),
+    )
 
 
 def field_evidence(field_ref: str, facts: OfferFacts) -> tuple[str, str] | None:
