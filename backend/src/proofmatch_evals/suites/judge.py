@@ -31,7 +31,7 @@ from proofmatch.domain.verifier import (
 from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate, cohen_kappa
 from proofmatch_evals.suites.mutations import Corpus, build_corpus
 
@@ -174,6 +174,31 @@ async def _ask_all(
     return [await _ask(group, corpus, provider, model) for group in groups]
 
 
+@dataclass(frozen=True, slots=True)
+class _Judged:
+    """A claim the judge was asked about: what a person said, and what the judge said."""
+
+    case_id: str
+    label: str
+    #: ``None`` when the judge gave no verdict that can be used.
+    verdict: str | None
+
+
+def _rows(judged: list[_Judged], keep: Keep) -> list[MetricRow]:
+    kept = [item for item in judged if keep(item.case_id)]
+    pairs = [(item.label, item.verdict) for item in kept if item.verdict is not None]
+    agreed = sum(label == verdict for label, verdict in pairs)
+    judged_bad = sum(verdict in _REJECTED for _, verdict in pairs)
+    labelled_bad = sum(label in _REJECTED for label, _ in pairs)
+    both_bad = sum(label in _REJECTED and verdict in _REJECTED for label, verdict in pairs)
+    return [
+        MetricRow("agreement", Rate(agreed, len(pairs)), better="higher"),
+        MetricRow("unsupported: precision", Rate(both_bad, judged_bad), better="higher"),
+        MetricRow("unsupported: recall", Rate(both_bad, labelled_bad), better="higher"),
+        MetricRow("unusable answers", Rate(len(kept) - len(pairs), len(kept)), better="lower"),
+    ]
+
+
 def _named(items: list[str]) -> list[str]:
     shown = items[:_MAX_CASES_NAMED]
     more = len(items) - len(shown)
@@ -209,29 +234,22 @@ async def measure_async(
     if unrecorded:
         failures.append(f"{NAME}: {unrecorded} of {len(prepared)} cases not recorded")
 
-    pairs: list[tuple[str, str]] = []
-    unusable = 0
+    judged: list[_Judged] = []
     disagreements: list[str] = []
     for group, verdicts in zip(groups, answers, strict=True):
         if provider.missed(group[0].case_id):
             continue
         if verdicts is None:
-            unusable += len(group)
+            judged.extend(_Judged(item.case_id, item.label, None) for item in group)
             continue
         for item, verdict in zip(group, verdicts, strict=True):
-            pairs.append((item.label, verdict))
+            judged.append(_Judged(item.case_id, item.label, verdict))
             if item.label != verdict:
                 disagreements.append(f"{item.case_id}: labelled {item.label}, judged {verdict}")
 
-    agreed = sum(label == verdict for label, verdict in pairs)
-    judged_bad = sum(verdict in _REJECTED for _, verdict in pairs)
-    labelled_bad = sum(label in _REJECTED for label, _ in pairs)
-    both_bad = sum(label in _REJECTED and verdict in _REJECTED for label, verdict in pairs)
-    rows = [
-        MetricRow("agreement", Rate(agreed, len(pairs))),
-        MetricRow("unsupported: precision", Rate(both_bad, judged_bad)),
-        MetricRow("unsupported: recall", Rate(both_bad, labelled_bad)),
-    ]
+    pairs = [(item.label, item.verdict) for item in judged if item.verdict is not None]
+    unusable = len(judged) - len(pairs)
+    rows = rows_for([dataset], lambda keep: _rows(judged, keep))
 
     kappa = cohen_kappa(pairs)
     shown = "not defined" if kappa is None else f"{kappa:.3f}"
@@ -264,7 +282,7 @@ def estimate(datasets_dir: Path) -> int:
 async def _measure_in_pass(request: "RunRequest", dataset: Dataset) -> Section:
     tracker = providers.build(request.mode, request.cassettes_dir / NAME)
     try:
-        async with stack.metered(request.mode, tracker) as provider:
+        async with stack.metered(request.mode, tracker, budget=request.budget) as provider:
             return await measure_async(dataset, provider, model=providers.model_ids().judge)
     finally:
         await tracker.aclose()

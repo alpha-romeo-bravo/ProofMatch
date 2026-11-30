@@ -57,6 +57,8 @@ from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import (
     EmbedderUnavailable,
+    LlmCallLog,
+    LlmCallRecord,
     LLMProvider,
     StructuredRequest,
     StructuredResult,
@@ -77,7 +79,7 @@ from proofmatch.seed.generator import (
 from proofmatch.seed.loader import load_catalog
 from proofmatch_evals import providers
 from proofmatch_evals.meta import Mode
-from proofmatch_evals.providers import MissTracker, Scoped
+from proofmatch_evals.providers import Budgeted, CallBudget, MissTracker, Scoped
 
 __all__ = [
     "EVAL_DATABASE",
@@ -85,6 +87,7 @@ __all__ = [
     "PASSAGE_HEADING",
     "TIMED_OUT",
     "Answer",
+    "DailyCallLog",
     "Exchange",
     "ExplainerFactory",
     "RankedOffer",
@@ -92,11 +95,13 @@ __all__ = [
     "RunOutcome",
     "ShownClaim",
     "StackUnavailable",
+    "Totals",
     "calls_left",
     "calls_left_today",
     "daily_databases",
     "database_url",
     "default_wait_s",
+    "log_database",
     "metered",
     "open",
     "prepare_database",
@@ -197,7 +202,12 @@ async def _ensure_database(base_url: str, name: str) -> None:
 
 
 async def _drop_database(base_url: str, name: str) -> None:
-    if _NAME.fullmatch(name) is None or name == EVAL_DATABASE:
+    # Only a disposable eval database, and never the one the settings themselves name.
+    if (
+        _NAME.fullmatch(name) is None
+        or name == EVAL_DATABASE
+        or name == make_url(base_url).database
+    ):
         raise ValueError(f"{name!r} cannot be dropped")
     async with _admin(base_url) as connection:
         await connection.execute(
@@ -243,24 +253,104 @@ def daily_databases(settings: Settings) -> tuple[str, ...]:
     return tuple(dict.fromkeys((app, EVAL_DATABASE, INJECTION_DATABASE)))
 
 
-async def _used_in(settings: Settings, name: str) -> int:
-    """Today's metered calls in database ``name``; 0 when it does not exist."""
+def _start_of_today() -> datetime:
+    return datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _totals_in(
+    settings: Settings, name: str, start: datetime, provider: str
+) -> tuple[int, int]:
+    """Calls and tokens of ``provider`` since ``start`` in database ``name``; 0 when it does not
+    exist. Raises ``StackUnavailable`` when the server cannot be reached."""
     async with _admin(settings.database_url) as connection:
         if not await _exists(connection, name):
-            return 0
+            return 0, 0
     engine = create_async_engine(
         _swapped(settings.database_url, name),
         poolclass=NullPool,
         connect_args={"timeout": _CONNECT_TIMEOUT_S},
     )
     try:
-        day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        used, _tokens = await SqlLlmCallLog(engine).totals_since(day, _LIVE_PROVIDER)
+        return await SqlLlmCallLog(engine).totals_since(start, provider)
     except (OSError, SQLAlchemyError, TimeoutError):
         raise StackUnavailable(UNREACHABLE) from None
     finally:
         await engine.dispose()
+
+
+async def _used_in(settings: Settings, name: str) -> int:
+    """Today's metered calls in database ``name``; 0 when it does not exist."""
+    used, _tokens = await _totals_in(settings, name, _start_of_today(), _LIVE_PROVIDER)
     return used
+
+
+#: Calls and tokens of a provider since a time, counted in one database.
+type Totals = Callable[[datetime, str], Awaitable[tuple[int, int]]]
+
+
+class DailyCallLog:
+    """The call log of a live pass: calls are written to ``own``, and a day's total adds what
+    ``others`` (the other databases that share the daily quota) have counted.
+
+    A call row may name the run it belongs to, and the database holds a foreign key from it to
+    its runs. ``unlinked`` is for a log in a database that does not hold those runs: the row is
+    written without the run, since it would be refused with it and the call would go uncounted.
+    """
+
+    def __init__(
+        self, own: LlmCallLog, others: Sequence[Totals], *, unlinked: bool = False
+    ) -> None:
+        self._own = own
+        self._others = tuple(others)
+        self._unlinked = unlinked
+
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
+        calls, tokens = await self._own.totals_since(start, provider)
+        for count in self._others:
+            more_calls, more_tokens = await count(start, provider)
+            calls, tokens = calls + more_calls, tokens + more_tokens
+        return calls, tokens
+
+    async def record(self, call: LlmCallRecord) -> None:
+        await self._own.record(replace(call, run_id=None) if self._unlinked else call)
+
+
+def _daily_log(
+    own: LlmCallLog,
+    settings: Settings,
+    log_name: str,
+    quota: Sequence[str] | None,
+    *,
+    unlinked: bool,
+) -> DailyCallLog:
+    """``own`` (the log of database ``log_name``) counting the whole day's quota."""
+
+    def counter(name: str) -> Totals:
+        async def count(start: datetime, provider: str) -> tuple[int, int]:
+            return await _totals_in(settings, name, start, provider)
+
+        return count
+
+    names = quota if quota is not None else daily_databases(settings)
+    return DailyCallLog(
+        own, [counter(name) for name in names if name != log_name], unlinked=unlinked
+    )
+
+
+def log_database(mode: Mode, database: str, given: str | None) -> str:
+    """The database a pass writes its call log to.
+
+    A live pass over a database that is rebuilt (anything but the normal eval database) logs in
+    the normal eval database, so that rebuilding loses no record of the day's calls. Every other
+    pass logs where it runs. ``given`` names another eval database.
+    """
+    if given is not None:
+        if _NAME.fullmatch(given) is None:
+            raise ValueError(f"{given!r} is not an eval database name")
+        return given
+    if mode == "live" and database != EVAL_DATABASE:
+        return EVAL_DATABASE
+    return database
 
 
 async def calls_left(
@@ -324,6 +414,8 @@ class RunFacts:
     no_match: bool
     #: Claims shown to the person, facts included.
     shown: int
+    #: How many of the claims shown are the server's own fact claims, which cannot be blocked.
+    fact_claims: int
     #: Claims held back, by the reason they were held back.
     blocked: dict[str, int]
     #: How many times the run asked the person for input.
@@ -367,6 +459,11 @@ def read_snapshot(snapshot: Mapping[str, Any]) -> RunFacts:
         quote_ids=quote_ids,
         no_match=any(data.get("no_match") is not None for data in data_of("run.completed")),
         shown=sum(len(data["claims"]) for data in data_of("explanation.verified")),
+        fact_claims=sum(
+            claim.get("kind") == "fact"
+            for data in data_of("explanation.verified")
+            for claim in data["claims"]
+        ),
         blocked=dict(Counter(str(data["reason"]) for data in data_of("claim.blocked"))),
         input_requests=len(data_of("input.requested")),
         ranking=ranking,
@@ -415,6 +512,8 @@ class RunOutcome:
     model_calls: int
     input_tokens: int
     output_tokens: int
+    #: How many of the claims shown are the server's own fact claims (counted in ``shown``).
+    fact_claims: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,8 +561,11 @@ class EvalStack:
         embedder: ProbedEmbedder,
         closers: tuple[httpx.AsyncClient, ...] = (),
         llm: LLMProvider | None = None,
+        log_engine: AsyncEngine | None = None,
     ) -> None:
         self.engine = engine
+        #: Where the model calls are logged; the stack's own database unless it is rebuilt.
+        self._log_engine = log_engine or engine
         self.retriever = retriever
         self.catalog = catalog
         self._embedder = embedder
@@ -528,6 +630,7 @@ class EvalStack:
                         facts = await self._settle(client, run_id, facts.input_requests)
             except TimeoutError:
                 facts = None
+                await self._stop(run_id)
             latency_ms = round((time.monotonic() - started) * 1000)
             if question is not None:
                 if facts is None or not facts.quote_ids:
@@ -553,6 +656,17 @@ class EvalStack:
             answer=answer,
             not_asked=not_asked,
         )
+
+    async def _stop(self, run_id: str) -> None:
+        """Stop a run that did not settle in time and wait for it to end, so that nothing it
+        still does is charged to the case that comes next."""
+        if self._executor is None:
+            return
+        try:
+            async with asyncio.timeout(_SHUTDOWN_GRACE_S):
+                await self._executor.cancel(UUID(run_id))
+        except TimeoutError:
+            return
 
     async def _ask(
         self, client: httpx.AsyncClient, run_id: str, question: str, key: str | None
@@ -705,14 +819,17 @@ class EvalStack:
             model_calls=calls,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            fact_claims=facts.fact_claims,
         )
 
     async def _spend(self, run_id: str) -> tuple[int, int, int]:
+        """The calls and tokens the log holds for a run. A stack that logs in another database
+        keeps no run on its rows, so it counts none."""
         statement = text(
             "SELECT count(*), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0) "
             "FROM llm_calls WHERE run_id = :id AND error_code IS DISTINCT FROM :refused"
         )
-        async with self.engine.connect() as connection:
+        async with self._log_engine.connect() as connection:
             row = (
                 await connection.execute(statement, {"id": UUID(run_id), "refused": _REFUSED})
             ).one()
@@ -735,6 +852,8 @@ class EvalStack:
             await client.aclose()
         if self.provider is not None:
             await self.provider.aclose()
+        if self._log_engine is not self.engine:
+            await self._log_engine.dispose()
         await self.engine.dispose()
 
 
@@ -748,6 +867,8 @@ def _wired(
     live: bool,
     provider_name: str,
     explainer: ExplainerFactory,
+    calls: LlmCallLog,
+    budget: CallBudget | None,
 ) -> tuple[FastAPI, InProcessRunExecutor, httpx.AsyncClient, LLMProvider]:
     simulator = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_simulator({})), base_url="http://partner-sim"
@@ -756,15 +877,17 @@ def _wired(
     repository = SqlRunRepository(engine)
     bus = InProcessEventBus()
     clock = SystemClock()
-    llm = SpendGuard(
+    guard = SpendGuard(
         provider,
-        SqlLlmCallLog(engine),
+        calls,
         clock,
         call_cap=settings.llm_daily_call_cap,
         token_cap=settings.llm_daily_token_cap,
         provider_name=provider_name,
         metered=live,
     )
+    # The budget is asked first, so a call the run did not agree to is neither sent nor logged.
+    llm: LLMProvider = guard if budget is None else Budgeted(guard, budget)
     executor = InProcessRunExecutor(
         RunOrchestrator(
             repository=repository,
@@ -813,6 +936,9 @@ async def open(
     rebuild: bool = False,
     wait_s: float | None = None,
     explainer: ExplainerFactory = Explainer,
+    budget: CallBudget | None = None,
+    log_in: str | None = None,
+    quota: Sequence[str] | None = None,
 ) -> AsyncIterator[EvalStack]:
     """The stack for ``mode``, over ``database`` (the eval database unless a test names one).
 
@@ -821,19 +947,32 @@ async def open(
 
     Offline builds only retrieval; replay and live also build the whole request path, with the
     model from ``provider`` or else from ``providers.build`` over ``cassettes``, and closing the
-    stack closes it. A live pass is metered against the daily cap. ``explainer`` makes the
-    explainer of the matching pipeline; the default is the production one. Raises
-    ``StackUnavailable`` for a database or an embedding model that cannot be used.
+    stack closes it. A live pass is metered against the daily cap, counted over every database
+    that shares it (``quota`` names them; the application's and both eval databases by default),
+    and held to ``budget`` when one is given. Its calls are logged by ``log_database``: in the
+    normal eval database when ``database`` is rebuilt, so a rebuild loses no record of the day's
+    calls (``log_in`` names another eval database). ``explainer`` makes the explainer of the
+    matching pipeline; the default is the production one. Raises ``StackUnavailable`` for a
+    database or an embedding model that cannot be used.
     """
+    if rebuild and database == EVAL_DATABASE:
+        raise ValueError("the normal eval database cannot be rebuilt")
     base = settings or Settings()
     if rebuild:
-        if database == EVAL_DATABASE:
-            raise ValueError("the normal eval database cannot be rebuilt")
         database_url(base.database_url, database)
         await _drop_database(base.database_url, database)
     url = await prepare_database(base.database_url, database)
     settings = base.model_copy(update={"database_url": url})
     engine = create_engine(settings)
+    log_name = log_database(mode, database, log_in)
+    log_engine: AsyncEngine | None = None
+    if log_name != database:
+        try:
+            log_url = await prepare_database(base.database_url, log_name)
+        except BaseException:
+            await engine.dispose()
+            raise
+        log_engine = create_engine(base.model_copy(update={"database_url": log_url}))
     embedder = build_embedder(settings)
     catalog = generate_catalog()
     model: MissTracker | None = None
@@ -868,6 +1007,18 @@ async def open(
                 live=mode == "live",
                 provider_name=_LIVE_PROVIDER if mode == "live" else mode,
                 explainer=explainer,
+                calls=(
+                    _daily_log(
+                        SqlLlmCallLog(log_engine or engine),
+                        base,
+                        log_name,
+                        quota,
+                        unlinked=log_name != database,
+                    )
+                    if mode == "live"
+                    else SqlLlmCallLog(log_engine or engine)
+                ),
+                budget=budget if mode == "live" else None,
             )
             closers = (simulator,)
         stack = EvalStack(
@@ -881,6 +1032,7 @@ async def open(
             embedder=embedder,
             closers=closers,
             llm=guarded,
+            log_engine=log_engine,
         )
         yield stack
     finally:
@@ -890,6 +1042,8 @@ async def open(
             else:
                 if model is not None:
                     await model.aclose()
+                if log_engine is not None:
+                    await log_engine.dispose()
                 await engine.dispose()
         finally:
             structlog.configure(**logging_before)
@@ -898,9 +1052,12 @@ async def open(
 class _Metered:
     """A model behind the daily cap whose requests are noted by the scope they were made in."""
 
-    def __init__(self, tracker: MissTracker, guard: SpendGuard) -> None:
+    def __init__(
+        self, tracker: MissTracker, guard: SpendGuard, budget: CallBudget | None = None
+    ) -> None:
         self._tracker = tracker
         self._guard = guard
+        self._budget = budget
 
     def enter(self, scope: str) -> None:
         self._tracker.enter(scope)
@@ -909,6 +1066,9 @@ class _Metered:
         return self._tracker.missed(scope)
 
     async def generate(self, request: StructuredRequest) -> StructuredResult:
+        if self._budget is not None:
+            # Asked first, so a call the run did not agree to is neither sent nor logged.
+            self._budget.take()
         return await self._guard.generate(request)
 
 
@@ -919,12 +1079,15 @@ async def metered(
     *,
     settings: Settings | None = None,
     database: str = EVAL_DATABASE,
+    budget: CallBudget | None = None,
+    quota: Sequence[str] | None = None,
 ) -> AsyncIterator[Scoped]:
     """The model for a suite that does not run whole requests.
 
-    Replay hands ``tracker`` back as it is. A live pass puts it behind the daily cap, with every
-    call logged in ``database``, which is created and migrated when missing. Offline has no
-    model. Raises ``StackUnavailable`` when the database cannot be reached.
+    Replay hands ``tracker`` back as it is. A live pass puts it behind the daily cap, counted
+    over every database that shares it (``quota``), and held to ``budget`` when one is given,
+    with every call logged in ``database``, which is created and migrated when missing. Offline
+    has no model. Raises ``StackUnavailable`` when the database cannot be reached.
     """
     if mode == "offline":
         raise providers.ModeNotSupported(providers.NEEDS_MODEL)
@@ -939,13 +1102,15 @@ async def metered(
             tracker,
             SpendGuard(
                 tracker,
-                SqlLlmCallLog(engine),
+                # No run of these suites is stored, so a row naming one would be refused.
+                _daily_log(SqlLlmCallLog(engine), base, database, quota, unlinked=True),
                 SystemClock(),
                 call_cap=base.llm_daily_call_cap,
                 token_cap=base.llm_daily_token_cap,
                 provider_name=_LIVE_PROVIDER,
                 metered=True,
             ),
+            budget,
         )
     finally:
         await engine.dispose()

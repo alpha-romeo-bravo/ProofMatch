@@ -4,7 +4,15 @@ import math
 
 import pytest
 
-from proofmatch_evals.stats import Interval, Rate, cohen_kappa, mcnemar_exact, percentile, wilson
+from proofmatch_evals.stats import (
+    Interval,
+    Rate,
+    cohen_kappa,
+    mcnemar_exact,
+    paired_difference,
+    percentile,
+    wilson,
+)
 
 
 def test_no_successes_in_a_hundred_has_a_small_upper_bound() -> None:
@@ -154,3 +162,63 @@ def test_a_percentile_of_nothing_is_none() -> None:
 def test_a_percentile_outside_one_to_a_hundred_is_refused(q: int) -> None:
     with pytest.raises(ValueError, match="percentile"):
         percentile([1, 2], q)
+
+
+# ---- the interval of a paired difference ----
+
+
+def test_a_paired_difference_is_the_gap_between_the_two_pass_rates() -> None:
+    found = paired_difference(both=10, first_only=6, second_only=2, neither=2)
+
+    assert found is not None
+    difference, interval = found
+    # The first passes 16 of 20, the second 12 of 20.
+    assert difference == pytest.approx(0.2)
+    assert interval.low < difference < interval.high
+
+
+def test_a_paired_difference_that_is_nothing_has_an_interval_around_nothing() -> None:
+    found = paired_difference(both=8, first_only=3, second_only=3, neither=6)
+
+    assert found is not None
+    difference, interval = found
+    assert difference == 0.0
+    assert interval.low < 0 < interval.high
+    assert interval.low == pytest.approx(-interval.high, abs=1e-9)
+
+
+def test_swapping_the_two_variants_negates_the_difference_and_its_interval() -> None:
+    forward = paired_difference(both=5, first_only=9, second_only=1, neither=5)
+    backward = paired_difference(both=5, first_only=1, second_only=9, neither=5)
+
+    assert forward is not None
+    assert backward is not None
+    assert backward[0] == pytest.approx(-forward[0])
+    assert backward[1].low == pytest.approx(-forward[1].high)
+    assert backward[1].high == pytest.approx(-forward[1].low)
+
+
+def test_a_paired_difference_stays_between_minus_one_and_one() -> None:
+    found = paired_difference(both=0, first_only=12, second_only=0, neither=0)
+
+    assert found is not None
+    assert -1.0 <= found[1].low <= found[0] <= found[1].high <= 1.0
+    assert found[0] == 1.0
+
+
+def test_more_scenarios_make_the_interval_narrower() -> None:
+    small = paired_difference(both=5, first_only=3, second_only=1, neither=1)
+    large = paired_difference(both=50, first_only=30, second_only=10, neither=10)
+
+    assert small is not None
+    assert large is not None
+    assert large[1].high - large[1].low < small[1].high - small[1].low
+
+
+def test_a_paired_difference_over_nothing_is_not_defined() -> None:
+    assert paired_difference(0, 0, 0, 0) is None
+
+
+def test_a_negative_paired_count_is_refused() -> None:
+    with pytest.raises(ValueError, match="counts"):
+        paired_difference(both=-1, first_only=0, second_only=0, neither=1)

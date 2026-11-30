@@ -1,23 +1,28 @@
 """The gate: the offline suites measured again and held to the numbers recorded in a baseline.
 
 The baseline is a file of ``k``-in-``n`` counts, one per metric, named ``<suite>/<row name>``.
-A metric passes when it is at least as good as its recorded value; rates are compared with whole
-numbers, never floats. Ranking invariance has to be complete whatever the file says.
+A metric passes when it is at least as good as its recorded value, in the direction its row names
+(``higher`` or ``lower``); rates are compared with whole numbers, never floats. A metric measured
+on a different number of cases than the baseline fails until the baseline is updated by hand.
+Rows that only describe the data are not held. Ranking invariance has to be complete whatever the
+file says.
+
+While cases are unreviewed the headline rows are measured on nothing, so a section that has
+all-cases rows is held to those; the gate says so.
 """
 
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
 from proofmatch_evals.meta import REPO_ROOT
-from proofmatch_evals.report import Section
+from proofmatch_evals.report import Better, MetricRow, Section
 
 __all__ = [
     "DEFAULT_BASELINE",
-    "LOWER_IS_BETTER",
     "OFFLINE_SUITES",
     "BaselineError",
     "Comparison",
@@ -35,11 +40,6 @@ DEFAULT_BASELINE: Final = REPO_ROOT / "evals" / "baseline.json"
 #: The suites the gate always runs: they need no database, no network and no model.
 OFFLINE_SUITES: Final = ("redaction", "mutations", "invariance")
 
-#: Metrics where a smaller rate is better, so a rise is the failure.
-LOWER_IS_BETTER: Final = frozenset(
-    {"mutations/correct claims blocked", "redaction/kept text altered"}
-)
-
 _VERSION: Final = 1
 _COMPLETE_PREFIX: Final = "invariance/"
 
@@ -54,6 +54,8 @@ class Counts:
 
     k: int
     n: int
+    #: Which way the metric should move. It is not part of the count: a baseline holds none.
+    better: Better = field(default="higher", compare=False)
 
     def __str__(self) -> str:
         return f"{self.k}/{self.n}"
@@ -66,20 +68,33 @@ class Comparison:
     passed: bool
 
 
+def _all_cases(section: Section) -> bool:
+    return any(not row.headline for row in section.rows)
+
+
+def _gated_rows(section: Section) -> list[MetricRow]:
+    """The rows the gate holds: the all-cases rows when there are any, else every row."""
+    rows = (
+        [row for row in section.rows if not row.headline] if _all_cases(section) else section.rows
+    )
+    return [row for row in rows if row.better != "none"]
+
+
 def metrics_of(sections: Mapping[str, Section]) -> dict[str, Counts]:
-    """The measured counts by ``<suite>/<row name>``. A row nothing was tried on is left out."""
+    """The measured counts by ``<suite>/<row name>``. A row nothing was tried on is left out, and
+    so is a row that only describes the data."""
     return {
-        f"{suite}/{row.name}": Counts(row.rate.k, row.rate.n)
+        f"{suite}/{row.name}": Counts(row.rate.k, row.rate.n, row.better)
         for suite, section in sections.items()
-        for row in section.rows
+        for row in _gated_rows(section)
         if row.rate.n > 0
     }
 
 
-def _held(name: str, measured: Counts, recorded: Counts) -> bool:
+def _held(measured: Counts, recorded: Counts) -> bool:
     if measured.n == 0:
         return False
-    if name in LOWER_IS_BETTER:
+    if measured.better == "lower":
         return measured.k * recorded.n <= recorded.k * measured.n
     return measured.k * recorded.n >= recorded.k * measured.n
 
@@ -100,10 +115,16 @@ def compare(measured: Mapping[str, Counts], baseline: Mapping[str, Counts]) -> C
             passed = False
         elif recorded is None:
             lines.append(f"{name}: measured {found} — new (not gated)")
-        elif _held(name, found, recorded):
+        elif found.n != recorded.n:
+            lines.append(
+                f"{name}: measured {found} vs baseline {recorded} — "
+                "dataset size changed: run --update-baseline by hand"
+            )
+            passed = False
+        elif _held(found, recorded):
             lines.append(f"{name}: measured {found} vs baseline {recorded} — ok")
         else:
-            word = "above" if name in LOWER_IS_BETTER else "below"
+            word = "above" if found.better == "lower" else "below"
             lines.append(f"{name}: measured {found} vs baseline {recorded} — {word}")
             passed = False
     return Comparison(lines, passed)
@@ -159,11 +180,18 @@ def _diff(old: Mapping[str, Counts], new: Mapping[str, Counts]) -> list[str]:
     return lines or ["the baseline is unchanged"]
 
 
-def plan(model_suites: Sequence[str], cassettes_dir: Path) -> tuple[list[str], list[str]]:
-    """The model suites with recordings, which join the gate, and a notice for each other one."""
+def plan(model_suites: Mapping[str, bool], cassettes_dir: Path) -> tuple[list[str], list[str]]:
+    """The model suites that join the gate, and a notice for each other one.
+
+    ``model_suites`` maps a suite to whether it needs the eval database. A suite joins when it
+    has recordings and needs no database: the gate must run where there is none.
+    """
     joined: list[str] = []
     notices: list[str] = []
-    for name in model_suites:
+    for name, needs_database in model_suites.items():
+        if needs_database:
+            notices.append(f"{name}: needs the eval database, not gated")
+            continue
         folder = cassettes_dir / name
         if folder.is_dir() and any(folder.rglob("*.json")):
             joined.append(name)
@@ -178,6 +206,13 @@ def run(
     """Compare the measured sections with the baseline, or rewrite it. Returns the exit code."""
     for notice in notices:
         print(notice)
+    for suite, section in sections.items():
+        if _gated_rows(section):
+            print(
+                f"{suite}: gating the all-cases rows (unreviewed cases included)"
+                if _all_cases(section)
+                else f"{suite}: gating its rows"
+            )
     failures = [failure for section in sections.values() for failure in section.failures]
     for failure in failures:
         print(f"failure: {failure}")

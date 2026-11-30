@@ -17,7 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from proofmatch_evals.stats import mcnemar_exact
+from proofmatch_evals.stats import Interval, mcnemar_exact, paired_difference
 
 __all__ = [
     "BANNED",
@@ -123,6 +123,9 @@ class Paired:
     neither: int
     #: The exact McNemar p-value for the scenarios on which only one of them passes.
     p_value: float
+    #: The first pass rate less the second, with its 95% interval; ``None`` without scenarios.
+    difference: float | None = None
+    interval: Interval | None = None
 
 
 def compare(first: Sequence[bool], second: Sequence[bool]) -> Paired:
@@ -132,10 +135,15 @@ def compare(first: Sequence[bool], second: Sequence[bool]) -> Paired:
     pairs = list(zip(first, second, strict=True))
     first_only = sum(a and not b for a, b in pairs)
     second_only = sum(b and not a for a, b in pairs)
+    both = sum(a and b for a, b in pairs)
+    neither = sum(not a and not b for a, b in pairs)
+    found = paired_difference(both, first_only, second_only, neither)
     return Paired(
-        both=sum(a and b for a, b in pairs),
+        both=both,
         first_only=first_only,
         second_only=second_only,
-        neither=sum(not a and not b for a, b in pairs),
+        neither=neither,
         p_value=mcnemar_exact(first_only, second_only),
+        difference=None if found is None else found[0],
+        interval=None if found is None else found[1],
     )

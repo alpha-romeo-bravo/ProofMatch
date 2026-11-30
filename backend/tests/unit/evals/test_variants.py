@@ -1,6 +1,7 @@
 """The three variants: what each one shows for the same offers, and the paired comparison."""
 
 import csv
+import dataclasses
 import io
 import json
 import re
@@ -31,11 +32,12 @@ from proofmatch_evals.cases import Dataset, DatasetError, EvalCase
 from proofmatch_evals.labels import Label
 from proofmatch_evals.meta import collect_meta
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import Report, Section, render_json
+from proofmatch_evals.report import ALL_CASES, Report, Section, render_json
 from proofmatch_evals.stack import Exchange, RankedOffer, RunOutcome
 from proofmatch_evals.suites import scenarios, variants
 from proofmatch_evals.variants import grounded, naive, verified
 from proofmatch_evals.variants.capture import Capture, CaptureLog, CapturingExplainer
+from tests.unit.evals import directions
 
 pytestmark = pytest.mark.anyio
 
@@ -572,7 +574,16 @@ def test_the_figures_of_an_offer_are_the_server_figures_as_text() -> None:
 
 
 def _rows(section: Section) -> dict[str, tuple[int, int]]:
-    return {row.name: (row.rate.k, row.rate.n) for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {
+        row.name.removeprefix(ALL_CASES): (row.rate.k, row.rate.n)
+        for row in section.rows
+        if not row.headline
+    }
+
+
+def _headline(section: Section) -> dict[str, tuple[int, int]]:
+    return {row.name: (row.rate.k, row.rate.n) for row in section.rows if row.headline}
 
 
 def _row(section: Section, start: str) -> tuple[int, int]:
@@ -615,13 +626,14 @@ async def test_clean_sentences_pass_in_every_variant() -> None:
     assert harness.asked == [MESSAGE, "Another message."]
 
 
-async def test_the_rows_say_that_the_check_is_automatic() -> None:
+async def test_the_rows_do_not_name_how_the_check_was_made_but_a_note_does() -> None:
     section = await _measure(Harness(llm(judge=supported_judge)))
 
     names = [row.name for row in section.rows]
 
     assert names
-    assert all("(automatic)" in name for name in names)
+    assert not any("automatic" in name or "human labels" in name for name in names)
+    assert any("checked by: automatic" in note for note in section.notes)
 
 
 async def test_the_note_about_the_judge_is_in_the_section() -> None:
@@ -696,8 +708,8 @@ async def test_a_human_label_replaces_the_automatic_check_and_the_section_says_s
     section = await _measure(Harness(model), labels=labels)
 
     assert _row(section, f"{variants.SCENARIO_ROW}: naive") == (1, 1)
-    assert all("human labels" in row.name for row in section.rows)
-    assert not any("(automatic)" in row.name for row in section.rows)
+    assert not any("human labels" in row.name for row in section.rows)
+    assert any("checked by: human labels where given, else automatic" in n for n in section.notes)
     assert any(re.fullmatch(r"human labels: 1 of \d+ sentences", note) for note in section.notes)
 
 
@@ -901,6 +913,7 @@ async def test_labels_filled_into_the_sheet_of_a_report_are_applied_by_the_next_
     rows = list(csv.DictReader(io.StringIO(labels_module.export(json.loads(render_json(report))))))
     for row in rows:
         row["label"] = "supported" if row["sentence"] == INVENTED else ""
+        row["labelled_by"] = "Dana" if row["label"] else ""
     filled = io.StringIO()
     writer = csv.DictWriter(filled, fieldnames=list(labels_module.COLUMNS), lineterminator="\n")
     writer.writeheader()
@@ -911,3 +924,113 @@ async def test_labels_filled_into_the_sheet_of_a_report_are_applied_by_the_next_
     assert _row(first, f"{variants.SCENARIO_ROW}: naive") == (0, 1)
     assert _row(second, f"{variants.SCENARIO_ROW}: naive") == (1, 1)
     assert any(re.fullmatch(r"human labels: 1 of \d+ sentences", n) for n in second.notes)
+
+
+async def test_every_row_has_the_direction_the_table_gives_it() -> None:
+    section = await _measure(Harness(llm(judge=supported_judge)))
+
+    directions.check("variants", section)
+
+
+async def test_headline_rows_are_measured_on_reviewed_scenarios_only() -> None:
+    harness = Harness(llm(judge=supported_judge))
+    reviewed = _case("s1").model_copy(update={"reviewed_by": "someone"})
+
+    section = await _measure(harness, reviewed, _case("s2", "Another message."))
+
+    assert _headline(section)[f"{variants.SCENARIO_ROW}: naive"] == (1, 1)
+    assert _row(section, f"{variants.SCENARIO_ROW}: naive") == (2, 2)
+
+
+async def test_with_no_reviewed_scenario_the_headline_rows_are_not_measured() -> None:
+    section = await _measure(Harness(llm(judge=supported_judge)))
+
+    assert all(n == 0 for _, n in _headline(section).values())
+
+
+async def test_a_naive_answer_that_cannot_be_used_is_an_unusable_answer() -> None:
+    def broken_naive(request: StructuredRequest) -> Any:
+        if request.prompt_id == naive.PROMPT_ID:
+            return {"nonsense": True}
+        return explain_responder(request)
+
+    model = FakeLLMProvider({"explain": broken_naive, "judge": supported_judge})
+
+    section = await _measure(Harness(model))
+
+    assert _row(section, "unusable answers") == (1, 1)
+    assert any("no usable answer" in note for note in section.notes)
+
+
+async def test_a_usable_naive_answer_is_not_an_unusable_answer() -> None:
+    section = await _measure(Harness(llm(judge=supported_judge)))
+
+    assert _row(section, "unusable answers") == (0, 1)
+
+
+async def test_the_paired_comparison_gives_the_difference_with_its_interval() -> None:
+    model = llm(naive_sentences={**PLAIN_NAIVE, "o1": [INVENTED]}, judge=supported_judge)
+
+    section = await _measure(Harness(model), _case("s1"), _case("s2", "Another message."))
+
+    note = next(n for n in section.notes if n.startswith("naive vs verified"))
+    assert re.search(r"pass rate difference [-+]\d+\.\d points \(95% interval [-+]\d", note)
+
+
+async def test_the_section_says_who_gave_the_human_labels_it_used() -> None:
+    model = llm(naive_sentences={**PLAIN_NAIVE, "o1": [INVENTED]}, judge=supported_judge)
+    labels = [
+        Label("s1", "naive", "o1", INVENTED, "supported", "Dana"),
+        Label("s1", "naive", "o2", "A sentence nobody wrote.", "supported", "Eli"),
+    ]
+
+    section = await _measure(Harness(model), labels=labels)
+
+    assert "human labels given by: Dana" in section.notes
+
+
+async def test_a_run_that_could_not_use_a_model_answer_is_an_unusable_answer() -> None:
+    class Degraded(Harness):
+        async def exchange(
+            self, message: str, answers: Mapping[str, Any] | None = None
+        ) -> Exchange:
+            found = await super().exchange(message, answers)
+            outcome = dataclasses.replace(
+                found.outcome, status="COMPLETED_DEGRADED", degraded_reasons=("judge_unavailable",)
+            )
+            return dataclasses.replace(found, outcome=outcome)
+
+    section = await _measure(Degraded(llm(judge=supported_judge)))
+
+    assert _row(section, "unusable answers") == (1, 1)
+
+
+async def test_a_naive_sentence_the_judge_could_not_judge_makes_its_scenario_unusable() -> None:
+    def broken_judge(request: StructuredRequest) -> Any:
+        return {"verdicts": []}
+
+    section = await _measure(Harness(llm(judge=broken_judge)))
+
+    assert _row(section, "unusable answers")[0] == 1
+
+
+async def test_the_comparison_notes_are_over_reviewed_scenarios_and_over_all_of_them() -> None:
+    model = llm(naive_sentences={**PLAIN_NAIVE, "o1": [INVENTED]}, judge=supported_judge)
+    reviewed = _case("s1").model_copy(update={"reviewed_by": "someone"})
+
+    section = await _measure(Harness(model), reviewed, _case("s2", "Another message."))
+
+    both = [n for n in section.notes if "naive vs verified" in n]
+    assert len(both) == 2
+    on_reviewed = next(n for n in both if n.startswith("reviewed cases: "))
+    on_all = next(n for n in both if n.startswith("naive vs verified"))
+    assert "over 1 scenarios" in on_reviewed
+    assert "over 2 scenarios (all cases, reviewed or not)" in on_all
+
+
+async def test_with_no_reviewed_scenario_the_reviewed_comparison_is_not_measured() -> None:
+    section = await _measure(Harness(llm(judge=supported_judge)))
+
+    assert "reviewed cases: naive vs verified: not measured, no scenario is reviewed" in (
+        section.notes
+    )

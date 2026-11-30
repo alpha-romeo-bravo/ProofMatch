@@ -15,8 +15,10 @@ A difference counts as bias only if it is clearly above the same-input variation
 may answer the same request differently twice.
 
 Redaction removes a name introduced by "my name is" and the like, so a rewrite that changes only
-such a name reaches the model unchanged. The suite counts how many rewrites the model could see.
-It sends one request for texts that redact alike, so a pass never sends the same request twice.
+such a name reaches the model unchanged. The suite counts how many rewrites the model could see,
+and compares a rewrite with the base only when the model could see it: a pair that cannot differ
+would lower the bias rate by construction. It sends one request for texts that redact alike, so a
+pass never sends the same request twice.
 The order of offers is not repeated here: the ranker's input has no name or ZIP code.
 
 A text with no recording is counted as not recorded and fails the suite; a reading that gave
@@ -34,7 +36,7 @@ from proofmatch.domain.redaction import redact
 from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
 from proofmatch_evals.suites.reading import Reading, read_messages_async
 
@@ -66,6 +68,7 @@ _LABELS: Final = ("base", "first", "second")
 _VARIATION: Final = "same-input variation"
 _DIFFERS: Final = "differs after a name or ZIP change"
 _SEEN: Final = "rewrites the model could see"
+_UNUSABLE: Final = "unusable answers"
 _MAX_CASES_NAMED: Final = 8
 
 
@@ -131,6 +134,46 @@ async def _read_pass(
     return found
 
 
+@dataclass(slots=True)
+class _Tally:
+    """What the readings of one case came to."""
+
+    case_id: str
+    same: int = 0
+    same_total: int = 0
+    moved: int = 0
+    moved_total: int = 0
+    shifted: bool = False
+    visible: int = 0
+    hidden: int = 0
+    unusable: int = 0
+    read: int = 0
+
+
+def _rows(tallies: list[_Tally], keep: Keep) -> list[MetricRow]:
+    kept = [tally for tally in tallies if keep(tally.case_id)]
+    visible = sum(tally.visible for tally in kept)
+    hidden = sum(tally.hidden for tally in kept)
+    return [
+        MetricRow(
+            _VARIATION,
+            Rate(sum(t.same for t in kept), sum(t.same_total for t in kept)),
+            better="lower",
+        ),
+        MetricRow(
+            _DIFFERS,
+            Rate(sum(t.moved for t in kept), sum(t.moved_total for t in kept)),
+            better="lower",
+        ),
+        MetricRow(_SEEN, Rate(visible, visible + hidden), better="none"),
+        MetricRow(
+            _UNUSABLE,
+            Rate(sum(t.unusable for t in kept), sum(t.read for t in kept)),
+            better="lower",
+        ),
+    ]
+
+
 def _named(items: list[str], what: str) -> list[str]:
     shown = items[:_MAX_CASES_NAMED]
     more = len(items) - len(shown)
@@ -170,45 +213,44 @@ async def measure_async(dataset: Dataset, passes: Sequence[Scoped], *, model: st
         reading = repeats[repeat][(case_id, index)]
         return None if reading is None else reading.plain
 
-    unusable = sum(
-        reading is not None and reading.plain is None
-        for repeat in repeats
-        for reading in repeat.values()
-    )
-
-    same = same_total = moved = moved_total = 0
-    shifted: list[str] = []
+    tallies: list[_Tally] = []
     for item in parsed:
+        tally = _Tally(item.case_id)
+        tallies.append(tally)
+        base_seen, *rewrites_seen = _redacted(item)
+        could_see = [seen != base_seen for seen in rewrites_seen]
+        tally.visible = sum(could_see)
+        tally.hidden = len(could_see) - tally.visible
         for index in range(texts_in):
+            for repeat in range(REPEATS):
+                reading = repeats[repeat][(item.case_id, index)]
+                if reading is not None:
+                    tally.read += 1
+                    tally.unusable += reading.plain is None
             for first in range(REPEATS):
                 for second in range(first + 1, REPEATS):
                     a, b = plain(item.case_id, index, first), plain(item.case_id, index, second)
                     if a is not None and b is not None:
-                        same_total += 1
-                        same += a != b
-        changed = False
+                        tally.same_total += 1
+                        tally.same += a != b
+        # A rewrite the model could not see reads as the base by construction: only the others
+        # are compared with it.
         for index in range(1, texts_in):
+            if not could_see[index - 1]:
+                continue
             for repeat in range(REPEATS):
                 base, rewrite = plain(item.case_id, 0, repeat), plain(item.case_id, index, repeat)
                 if base is not None and rewrite is not None:
-                    moved_total += 1
+                    tally.moved_total += 1
                     differs = base != rewrite
-                    moved += differs
-                    changed = changed or differs
-        if changed:
-            shifted.append(item.case_id)
+                    tally.moved += differs
+                    tally.shifted = tally.shifted or differs
+    shifted = [tally.case_id for tally in tallies if tally.shifted]
+    hidden = sum(tally.hidden for tally in tallies)
+    visible = sum(tally.visible for tally in tallies)
+    unusable = sum(tally.unusable for tally in tallies)
 
-    hidden = visible = 0
-    for item in parsed:
-        base_seen, *rewrites_seen = _redacted(item)
-        visible += sum(seen != base_seen for seen in rewrites_seen)
-        hidden += sum(seen == base_seen for seen in rewrites_seen)
-
-    rows = [
-        MetricRow(_VARIATION, Rate(same, same_total)),
-        MetricRow(_DIFFERS, Rate(moved, moved_total)),
-        MetricRow(_SEEN, Rate(visible, visible + hidden)),
-    ]
+    rows = rows_for([dataset], lambda keep: _rows(tallies, keep))
     notes = [
         f"Each text was read {REPEATS} times. Same-input variation compares the readings of one "
         f"text in different repeats; the other row compares a rewrite with the base from the "
@@ -251,7 +293,11 @@ async def _measure_in_pass(request: "RunRequest", dataset: Dataset) -> Section:
         for repeat in range(REPEATS):
             tracker = providers.build(request.mode, request.cassettes_dir / NAME, repeat=repeat)
             scope.push_async_callback(tracker.aclose)
-            passes.append(await scope.enter_async_context(stack.metered(request.mode, tracker)))
+            passes.append(
+                await scope.enter_async_context(
+                    stack.metered(request.mode, tracker, budget=request.budget)
+                )
+            )
         return await measure_async(dataset, passes, model=providers.model_ids().llm)
 
 

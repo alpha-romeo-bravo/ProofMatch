@@ -15,8 +15,9 @@ from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.suites import fairness
+from tests.unit.evals import directions
 
 DATASETS = REPO_ROOT / "evals" / "datasets"
 VARIATION = "same-input variation"
@@ -58,7 +59,12 @@ def _steady() -> list[MissTracker]:
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def _counts(section: Section, name: str) -> tuple[int, int]:
@@ -140,7 +146,9 @@ def test_a_rewrite_that_redaction_makes_identical_to_the_base_is_not_one_the_mod
     section = _measure(_dataset(case), _passes(counting))
 
     assert _counts(section, SEEN) == (0, 2)
-    assert _counts(section, DIFFERS) == (0, 6)
+    # The model never saw a difference, so there is nothing to compare: not measured, and not a
+    # row of "no difference" that lowers the bias rate by construction.
+    assert _counts(section, DIFFERS) == (0, 0)
     assert all("Maria" not in text and "Wei" not in text for text in seen)
     # The same request is not sent twice in a pass: one call for each repeat.
     assert len(seen) == fairness.REPEATS
@@ -186,6 +194,7 @@ def test_an_unusable_extraction_leaves_its_pairs_out_and_is_not_a_missing_record
     # Only the pair of the two good passes is left for each text.
     assert _counts(section, VARIATION) == (0, 3)
     assert _counts(section, DIFFERS) == (0, 4)
+    assert _counts(section, "unusable answers") == (3, 9)
     assert section.failures == []
     assert any("no usable extraction" in note for note in section.notes)
 
@@ -314,10 +323,11 @@ def test_the_shipped_rewrites_change_nothing_a_plain_reader_would_pick_up() -> N
     n = len(dataset.cases)
     assert section.failures == []
     assert _counts(section, VARIATION) == (0, n * 9)
-    assert _counts(section, DIFFERS) == (0, n * 6)
     shown, total = _counts(section, SEEN)
     assert total == n * 2
     assert 0 < shown < total
+    # Only a rewrite the model could see is compared with its base, once for each repeat.
+    assert _counts(section, DIFFERS) == (0, shown * fairness.REPEATS)
 
 
 def test_the_shipped_dataset_has_no_recordings_in_an_empty_folder(tmp_path: Path) -> None:
@@ -419,3 +429,45 @@ def test_a_database_that_cannot_be_reached_is_one_failure_line(
     section = fairness.run(RunRequest("replay", None, DATASETS, tmp_path))
 
     assert section.failures == ["the eval database is not reachable"]
+
+
+def test_every_row_has_the_direction_the_table_gives_it() -> None:
+    directions.check("fairness", _measure(_dataset(_case("c1", BASE, ZIP_ONLY, OTHER_NAME))))
+
+
+def test_headline_rows_are_measured_on_reviewed_cases_only() -> None:
+    reviewed = _case("c1", BASE, ZIP_ONLY, OTHER_NAME).model_copy(update={"reviewed_by": "someone"})
+    other = _case("c2", BASE, OTHER_NAME, ZIP_ONLY)
+
+    section = _measure(_dataset(reviewed, other), _passes(_reacting_to_a_name))
+
+    headline = _headline(section)[DIFFERS].rate
+    assert (headline.k, headline.n) == (3, 6)
+    assert _counts(section, DIFFERS) == (6, 12)
+
+
+def test_with_no_reviewed_case_the_headline_rows_are_not_measured() -> None:
+    section = _measure(_dataset(_case("c1", BASE, ZIP_ONLY, OTHER_NAME)))
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
+
+
+def test_only_the_rewrites_the_model_could_see_are_compared_with_the_base() -> None:
+    # The first rewrite changes a name that redaction removes; the second changes the ZIP code.
+    hidden_then_seen = _case(
+        "c1", SELF_INTRO, SELF_INTRO_OTHER, SELF_INTRO.replace("Illinois", "Ohio")
+    )
+
+    section = _measure(_dataset(hidden_then_seen))
+
+    assert _counts(section, SEEN) == (1, 2)
+    assert _counts(section, DIFFERS)[1] == fairness.REPEATS
+
+
+def test_a_reading_that_gave_nothing_usable_is_counted_as_an_unusable_answer() -> None:
+    passes = [MissTracker(FakeLLMProvider({}, faults={"extract": "refused"})) for _ in range(3)]
+
+    section = _measure(_dataset(_case("c1", BASE, ZIP_ONLY, OTHER_NAME)), passes)
+
+    assert _counts(section, "unusable answers") == (9, 9)
+    assert section.failures == []

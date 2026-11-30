@@ -14,9 +14,10 @@ from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.suites import judge
 from proofmatch_evals.suites.mutations import build_corpus
+from tests.unit.evals import directions
 
 DATASETS = REPO_ROOT / "evals" / "datasets"
 CORPUS = build_corpus()
@@ -92,7 +93,12 @@ def _provider(
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def _counts(section: Section, name: str) -> tuple[int, int]:
@@ -473,3 +479,58 @@ def test_a_database_that_cannot_be_reached_is_one_failure_line(
     section = judge.run(RunRequest("replay", None, DATASETS, tmp_path))
 
     assert section.failures == ["the eval database is not reachable"]
+
+
+def test_every_row_has_the_direction_the_table_gives_it() -> None:
+    case = _case("j1", "supported", "Late payment fee note alpha.")
+
+    directions.check(
+        "judge", _measure(_dataset(case), _provider({"Late payment fee note alpha.": "supported"}))
+    )
+
+
+def test_headline_rows_are_measured_on_reviewed_cases_only() -> None:
+    reviewed = _case("j1", "supported", "Late payment fee note alpha.").model_copy(
+        update={"reviewed_by": "someone"}
+    )
+    other = _case("j2", "supported", "Late payment fee note beta.")
+    answers = {
+        "Late payment fee note alpha.": "supported",
+        "Late payment fee note beta.": "unsupported",
+    }
+
+    section = _measure(_dataset(reviewed, other), _provider(answers))
+
+    headline = _headline(section)["agreement"].rate
+    assert (headline.k, headline.n) == (1, 1)
+    assert _counts(section, "agreement") == (1, 2)
+
+
+def test_with_no_reviewed_case_the_headline_rows_are_not_measured() -> None:
+    case = _case("j1", "supported", "Late payment fee note alpha.")
+
+    section = _measure(_dataset(case), _provider({"Late payment fee note alpha.": "supported"}))
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
+
+
+def test_a_verdict_that_cannot_be_used_is_an_unusable_answer_and_not_a_smaller_n() -> None:
+    cases = [
+        _case(f"j{n}", "supported", f"Late payment fee note {name}.")
+        for n, name in enumerate(["alpha", "beta"])
+    ]
+    broken = MissTracker(FakeLLMProvider({"judge": lambda request: {"verdicts": []}}))
+
+    section = _measure(_dataset(*cases), broken)
+
+    assert _counts(section, "unusable answers") == (2, 2)
+    assert _counts(section, "agreement") == (0, 0)
+    assert section.failures == []
+
+
+def test_a_usable_verdict_is_not_an_unusable_answer() -> None:
+    case = _case("j1", "supported", "Late payment fee note alpha.")
+
+    section = _measure(_dataset(case), _provider({"Late payment fee note alpha.": "supported"}))
+
+    assert _counts(section, "unusable answers") == (0, 1)

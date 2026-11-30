@@ -9,8 +9,9 @@ import pytest
 from proofmatch.domain.redaction import RedactionType
 from proofmatch_evals.cases import Dataset, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.suites import redaction
+from tests.unit.evals import directions
 
 
 def _case(
@@ -40,7 +41,40 @@ def _dataset(*cases: EvalCase) -> Dataset:
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
+
+
+def test_every_row_has_the_direction_the_table_gives_it() -> None:
+    case = _case("r-1", "Call me on 555-123-4567.", [("phone", "555-123-4567")], ["$12,000"])
+
+    directions.check("redaction", redaction.measure(_dataset(case)))
+
+
+def test_headline_rows_are_measured_on_reviewed_cases_only() -> None:
+    reviewed = _case(
+        "r-1", "Call 555-123-4567.", [("phone", "555-123-4567")], [], reviewed_by="someone"
+    )
+    other = _case("r-2", "Call 555-987-6543.", [("phone", "555-987-6543")], [])
+
+    section = redaction.measure(_dataset(reviewed, other))
+
+    headline = _headline(section)["recall: phone"].rate
+    everything = _rows(section)["recall: phone"].rate
+    assert (headline.k, headline.n) == (1, 1)
+    assert (everything.k, everything.n) == (2, 2)
+
+
+def test_with_no_reviewed_case_the_headline_rows_are_not_measured() -> None:
+    case = _case("r-1", "Call 555-123-4567.", [("phone", "555-123-4567")], ["$5,000"])
+
+    section = redaction.measure(_dataset(case))
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
 
 
 def test_a_masked_identifier_counts_as_recalled_and_a_kept_figure_as_kept() -> None:

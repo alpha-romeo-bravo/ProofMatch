@@ -1,22 +1,27 @@
 """The report model, its two renderings and the writer that puts them on disk."""
 
 import json
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Literal
 
 from proofmatch_evals.cases import Dataset
 from proofmatch_evals.meta import ReportMeta
 from proofmatch_evals.stats import Rate
 
 __all__ = [
+    "ALL_CASES",
+    "Better",
+    "Keep",
     "MetricRow",
     "Report",
     "Section",
     "ShownSentence",
     "render_json",
     "render_markdown",
+    "rows_for",
     "write_report",
 ]
 
@@ -30,11 +35,24 @@ UNREVIEWED_LIMITATION = (
 )
 _EN_DASH = "–"  # noqa: RUF001
 
+#: Which way a row should move: ``higher`` and ``lower`` are held by the gate, ``none`` describes
+#: the data and is never held.
+type Better = Literal["higher", "lower", "none"]
+#: The start of the name of a row measured over every case, reviewed or not.
+ALL_CASES: Final = "all cases: "
+#: Whether a case with this id counts in a set of rows.
+type Keep = Callable[[str], bool]
+
 
 @dataclass(frozen=True, slots=True)
 class MetricRow:
+    """A measured rate. The suite that measures it says which way is better and whether it is a
+    headline number (over reviewed cases only) or a secondary one (over every case)."""
+
     name: str
     rate: Rate
+    better: Better = "higher"
+    headline: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +117,23 @@ def format_rate(rate: Rate) -> str:
     )
 
 
+def rows_for(
+    datasets: Sequence[Dataset], build: Callable[[Keep], list[MetricRow]]
+) -> list[MetricRow]:
+    """The rows of a suite: first measured on the reviewed cases only (the headline numbers),
+    then on every case (secondary, named with ``ALL_CASES``).
+
+    ``build`` takes a predicate that says whether a case counts and returns the rows.
+    """
+    reviewed = {case.id for dataset in datasets for case in dataset.cases if case.reviewed_by}
+    headline = build(lambda case_id: case_id in reviewed)
+    everything = build(lambda case_id: True)
+    return [
+        *headline,
+        *(replace(row, name=f"{ALL_CASES}{row.name}", headline=False) for row in everything),
+    ]
+
+
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
@@ -111,12 +146,14 @@ def render_markdown(report: Report) -> str:
         "## Run",
         "",
         f"- Revision: `{meta.git_sha}`",
+        f"- Date: {meta.run_at or 'unknown'}",
         f"- Mode: {meta.mode}",
         f"- Verifier: {meta.verifier_version}",
         f"- Ranker: {meta.ranker_version}",
         "- Models: "
         + (", ".join(f"{role} `{name}`" for role, name in meta.models.items()) or "none"),
-        "- Prompts: " + (", ".join(meta.prompts) or "none"),
+        "- Prompts: "
+        + (", ".join(f"{name} `{digest[:12]}`" for name, digest in meta.prompts.items()) or "none"),
         "- Datasets:" + ("" if meta.datasets else " none"),
     ]
     lines.extend(f"  - {name} `{digest}`" for name, digest in sorted(meta.datasets.items()))
@@ -125,9 +162,23 @@ def render_markdown(report: Report) -> str:
     for section in report.sections:
         suffix = " (unreviewed)" if section.unreviewed else ""
         lines += ["", f"## {section.title}{suffix}", ""]
-        if section.rows:
+        headline = [row for row in section.rows if row.headline]
+        secondary = [row for row in section.rows if not row.headline]
+        tables = [
+            (heading, rows)
+            for heading, rows in (
+                ("Reviewed cases:" if secondary else "", headline),
+                ("All cases, reviewed or not:", secondary),
+            )
+            if rows
+        ]
+        for position, (heading, rows) in enumerate(tables):
+            if position:
+                lines.append("")
+            if heading:
+                lines += [heading, ""]
             lines += ["| Metric | Result |", "| --- | --- |"]
-            lines += [f"| {_cell(row.name)} | {format_rate(row.rate)} |" for row in section.rows]
+            lines += [f"| {_cell(row.name)} | {format_rate(row.rate)} |" for row in rows]
         for heading, items in (("Notes", section.notes), ("Failures", section.failures)):
             if items:
                 lines += ["", f"{heading}:", ""]
@@ -141,6 +192,8 @@ def _row_to_dict(row: MetricRow) -> dict[str, Any]:
     interval = row.rate.interval
     return {
         "name": row.name,
+        "better": row.better,
+        "headline": row.headline,
         "k": row.rate.k,
         "n": row.rate.n,
         "value": row.rate.value,
@@ -188,9 +241,14 @@ def write_report(report: Report, root: Path, now: datetime) -> Path:
     """
     if now.tzinfo is None:
         raise ValueError("now needs a time zone")
-    folder = root / now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    moment = now.astimezone(UTC)
+    folder = root / moment.strftime("%Y%m%dT%H%M%SZ")
     folder.mkdir(parents=True, exist_ok=True)
-    rendered = {"json": render_json(report), "md": render_markdown(report)}
+    dated = Report(
+        meta=replace(report.meta, run_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ")),
+        sections=report.sections,
+    )
+    rendered = {"json": render_json(dated), "md": render_markdown(dated)}
     for extension, text in rendered.items():
         data = text.encode("utf-8")
         (folder / f"report.{extension}").write_bytes(data)

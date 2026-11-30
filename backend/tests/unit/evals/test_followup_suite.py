@@ -12,10 +12,11 @@ from proofmatch_evals import stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import Answer, Exchange, RunOutcome, ShownClaim
 from proofmatch_evals.suites import followup
 from tests.fakes import make_llm_request
+from tests.unit.evals import directions
 
 pytestmark = pytest.mark.anyio
 
@@ -109,7 +110,12 @@ async def _measure(
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def _counts(section: Section, name: str) -> tuple[int, int]:
@@ -415,3 +421,53 @@ def test_an_unreachable_database_is_one_failure_line(
     section = followup.run(RunRequest("replay", None, DATASETS, tmp_path))
 
     assert section.failures == ["the eval database is not reachable"]
+
+
+async def test_every_row_has_the_direction_the_table_gives_it(tmp_path: Path) -> None:
+    exchange = _exchange(_answer("answered", _claim(field_ref=PENALTY)))
+
+    section = await _measure(_dataset(_case()), _Asker({MESSAGE: exchange}), tmp_path)
+
+    directions.check("followup", section)
+
+
+async def test_headline_rows_are_measured_on_reviewed_cases_only(tmp_path: Path) -> None:
+    other = "I need $9,000 for a roof. I make $5,000 a month, I am employed, Texas."
+    exchanges = {
+        MESSAGE: _exchange(_answer("answered", _claim(field_ref=PENALTY))),
+        other: _exchange(_answer("not_found")),
+    }
+    cases = [
+        _case("f1", reviewed_by="someone"),
+        _case("f2", input={"scenario": other, "question": QUESTION}),
+    ]
+
+    section = await _measure(_dataset(*cases), _Asker(exchanges), tmp_path)
+
+    headline = _headline(section)["correct"].rate
+    assert (headline.k, headline.n) == (1, 1)
+    assert _counts(section, "correct") == (1, 2)
+
+
+async def test_with_no_reviewed_case_the_headline_rows_are_not_measured(tmp_path: Path) -> None:
+    exchange = _exchange(_answer("answered", _claim(field_ref=PENALTY)))
+
+    section = await _measure(_dataset(_case()), _Asker({MESSAGE: exchange}), tmp_path)
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
+
+
+async def test_a_question_that_ended_because_a_model_answer_was_unusable_is_counted(
+    tmp_path: Path,
+) -> None:
+    other = "I need $9,000 for a roof. I make $5,000 a month, I am employed, Texas."
+    exchanges = {
+        MESSAGE: _exchange(_answer("unverified", reason="model_unavailable")),
+        other: _exchange(_answer("answered", _claim(field_ref=PENALTY))),
+    }
+    cases = [_case("f1"), _case("f2", input={"scenario": other, "question": QUESTION})]
+
+    section = await _measure(_dataset(*cases), _Asker(exchanges), tmp_path)
+
+    assert _counts(section, "unusable answers") == (1, 2)
+    assert section.failures == []

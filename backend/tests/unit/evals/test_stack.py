@@ -1,14 +1,19 @@
 """The eval stack's parts that need no database: names, urls, snapshots and the unreachable case."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from proofmatch.adapters.clock import SystemClock
 from proofmatch.adapters.llm.fake import FakeLLMProvider
+from proofmatch.application.ports import LlmCallRecord
+from proofmatch.application.spend import SpendGuard
 from proofmatch.config.settings import Settings
 from proofmatch_evals import stack
-from proofmatch_evals.providers import MissTracker, ModeNotSupported
+from proofmatch_evals.providers import CallBudget, CallBudgetReached, MissTracker, ModeNotSupported
 from proofmatch_evals.stack import StackUnavailable
+from tests.fakes import make_llm_request
 
 pytestmark = pytest.mark.anyio
 
@@ -233,3 +238,201 @@ async def test_an_offline_pass_has_no_model_to_meter() -> None:
 async def test_only_a_disposable_eval_database_can_be_dropped(name: str) -> None:
     with pytest.raises(ValueError, match="cannot be dropped"):
         await stack._drop_database("postgresql+asyncpg://user@127.0.0.1:1/x", name)
+
+
+async def test_the_database_of_the_settings_cannot_be_dropped_even_when_it_looks_disposable() -> (
+    None
+):
+    url = "postgresql+asyncpg://user@127.0.0.1:1/proofmatch_eval_scratch"
+
+    with pytest.raises(ValueError, match="cannot be dropped"):
+        await stack._drop_database(url, "proofmatch_eval_scratch")
+
+
+# ---- where a live pass writes its calls, and what it counts ----
+
+
+def test_a_live_pass_over_a_rebuilt_database_logs_its_calls_in_the_normal_eval_database() -> None:
+    assert stack.log_database("live", stack.INJECTION_DATABASE, None) == stack.EVAL_DATABASE
+
+
+@pytest.mark.parametrize(
+    ("mode", "database", "given", "expected"),
+    [
+        ("live", "proofmatch_eval", None, "proofmatch_eval"),
+        ("live", "proofmatch_eval_x", "proofmatch_eval_log", "proofmatch_eval_log"),
+        ("replay", "proofmatch_eval_injection", None, "proofmatch_eval_injection"),
+        ("offline", "proofmatch_eval_injection", None, "proofmatch_eval_injection"),
+    ],
+)
+def test_the_other_passes_log_in_the_database_they_run_in(
+    mode: Any, database: str, given: str | None, expected: str
+) -> None:
+    assert stack.log_database(mode, database, given) == expected
+
+
+def test_a_log_database_must_be_an_eval_database() -> None:
+    with pytest.raises(ValueError, match="eval database"):
+        stack.log_database("live", "proofmatch_eval_injection", "proofmatch")
+
+
+class _Log:
+    """A call log that holds what it is given and says what others have used."""
+
+    def __init__(self, used: tuple[int, int] = (0, 0)) -> None:
+        self.records: list[LlmCallRecord] = []
+        self._used = used
+
+    async def totals_since(self, start: datetime, provider: str) -> tuple[int, int]:
+        return self._used
+
+    async def record(self, call: LlmCallRecord) -> None:
+        self.records.append(call)
+
+
+async def test_the_daily_log_counts_the_calls_of_every_database_and_writes_to_its_own() -> None:
+    own = _Log((2, 20))
+    asked: list[tuple[str, str]] = []
+
+    async def other(name: str, used: tuple[int, int]) -> stack.Totals:
+        async def count(start: datetime, provider: str) -> tuple[int, int]:
+            asked.append((name, provider))
+            return used
+
+        return count
+
+    log = stack.DailyCallLog(own, [await other("a", (3, 30)), await other("b", (4, 40))])
+
+    assert await log.totals_since(datetime(2026, 3, 4, tzinfo=UTC), "gemini") == (9, 90)
+    assert asked == [("a", "gemini"), ("b", "gemini")]
+
+    record = LlmCallRecord(
+        purpose="judge",
+        model="m",
+        prompt_version="judge.v1",
+        input_tokens=1,
+        output_tokens=1,
+        latency_ms=1,
+        stop_reason=None,
+        error_code=None,
+        provider="gemini",
+        run_id=None,
+        created_at=datetime(2026, 3, 4, tzinfo=UTC),
+    )
+    await log.record(record)
+    assert own.records == [record]
+
+
+async def test_a_guard_over_the_daily_log_refuses_when_other_databases_used_the_quota() -> None:
+    async def used_elsewhere(start: datetime, provider: str) -> tuple[int, int]:
+        return 5, 0
+
+    own = _Log()
+    guard = SpendGuard(
+        FakeLLMProvider({"extract": lambda request: {"ok": True}}),
+        stack.DailyCallLog(own, [used_elsewhere]),
+        SystemClock(),
+        call_cap=5,
+        token_cap=1_000_000,
+        provider_name="gemini",
+        metered=True,
+    )
+
+    with pytest.raises(Exception, match="allowance"):
+        await guard.generate(make_llm_request())
+
+    assert own.records[0].error_code == "daily_cap_reached"
+
+
+async def test_a_metered_model_stops_at_the_planned_calls_before_the_guard_logs_anything() -> None:
+    own = _Log()
+    tracker = MissTracker(FakeLLMProvider({"extract": lambda request: {"ok": True}}))
+    guard = SpendGuard(
+        tracker,
+        own,
+        SystemClock(),
+        call_cap=100,
+        token_cap=1_000_000,
+        provider_name="gemini",
+        metered=True,
+    )
+    budget = CallBudget(2)
+    model = stack._Metered(tracker, guard, budget)
+
+    await model.generate(make_llm_request())
+    await model.generate(make_llm_request())
+    with pytest.raises(CallBudgetReached):
+        await model.generate(make_llm_request())
+
+    assert len(own.records) == 2
+    assert budget.refused == 1
+
+
+def test_the_fact_claims_of_a_run_are_counted_apart_from_the_drafted_ones() -> None:
+    snapshot = _snapshot(
+        _event("offers.ranked", {"offers": [{"quote_id": "q1"}]}),
+        _event(
+            "explanation.verified",
+            {
+                "quote_id": "q1",
+                "claims": [
+                    {"kind": "fact", "text": "a"},
+                    {"kind": "fact", "text": "b"},
+                    {"kind": "term", "text": "c"},
+                ],
+            },
+        ),
+    )
+
+    facts = stack.read_snapshot(snapshot)
+
+    assert (facts.shown, facts.fact_claims) == (3, 2)
+
+
+async def test_a_log_in_a_database_without_the_runs_writes_its_rows_without_the_run() -> None:
+    own = _Log()
+    log = stack.DailyCallLog(own, [], unlinked=True)
+    from uuid import uuid4
+
+    record = LlmCallRecord(
+        purpose="judge",
+        model="m",
+        prompt_version="judge.v1",
+        input_tokens=1,
+        output_tokens=1,
+        latency_ms=1,
+        stop_reason=None,
+        error_code=None,
+        provider="gemini",
+        run_id=uuid4(),
+        created_at=datetime(2026, 3, 4, tzinfo=UTC),
+    )
+
+    await log.record(record)
+
+    assert own.records[0].run_id is None
+    assert own.records[0].purpose == "judge"
+
+
+async def test_a_log_over_the_stack_database_keeps_the_run_of_each_row() -> None:
+    from uuid import uuid4
+
+    own = _Log()
+    run = uuid4()
+    record = LlmCallRecord(
+        purpose="judge",
+        model="m",
+        prompt_version="judge.v1",
+        input_tokens=1,
+        output_tokens=1,
+        latency_ms=1,
+        stop_reason=None,
+        error_code=None,
+        provider="gemini",
+        run_id=run,
+        created_at=datetime(2026, 3, 4, tzinfo=UTC),
+    )
+
+    await stack.DailyCallLog(own, []).record(record)
+
+    assert own.records[0].run_id == run

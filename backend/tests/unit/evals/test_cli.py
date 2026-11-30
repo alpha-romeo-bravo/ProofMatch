@@ -1,5 +1,6 @@
 """The command line: exit codes, suite selection and the live-mode guard."""
 
+import contextlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -9,8 +10,8 @@ import pytest
 
 from proofmatch_evals import cli
 from proofmatch_evals.cases import Dataset, DatasetError
-from proofmatch_evals.providers import ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.providers import CallBudget, CallBudgetReached, ModeNotSupported
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import StackUnavailable
 from proofmatch_evals.stats import Rate
 
@@ -67,6 +68,7 @@ def test_the_suites_are_registered_in_order() -> None:
 
 def test_the_suites_that_call_the_model_support_live_and_can_estimate_their_calls() -> None:
     expected = [
+        "mutations",
         "intent",
         "judge",
         "injection",
@@ -256,7 +258,81 @@ def test_live_runs_when_the_planned_calls_match_the_estimate_and_fit_the_day(
 
     assert capable.requests[0].mode == "live"
     assert capable.requests[0].planned_calls == 5
-    assert "planned model calls: 5" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "planned model calls: 5" in out
+    assert "estimated cost: $0 on the free tier (no billing account is linked)" in out
+
+
+def test_a_live_run_shares_one_budget_of_the_planned_calls_between_its_suites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _Recorder(_passing("First"), live=True, estimate=lambda _: 5)
+    second = _Recorder(_passing("Second"), live=True, estimate=lambda _: 7)
+    _install(monkeypatch, ("one", first), ("two", second))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_live_argv(tmp_path, 12), now=NOW) == 0
+
+    budget = first.requests[0].budget
+    assert isinstance(budget, CallBudget)
+    assert budget.limit == 12
+    assert second.requests[0].budget is budget
+
+
+def test_the_budget_is_held_to_the_calls_left_today_when_that_is_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, 5)
+
+    cli.main(_live_argv(tmp_path, 5), now=NOW)
+
+    assert capable.requests[0].budget is not None
+    assert capable.requests[0].budget.limit == 5
+
+
+def test_replay_and_offline_runs_have_no_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = _Recorder(_passing())
+    _install(monkeypatch, ("one", recorder))
+
+    cli.main(["run", "--mode", "replay", "--out", str(tmp_path)], now=NOW)
+    cli.main(["run", "--out", str(tmp_path)], now=NOW)
+
+    assert [request.budget for request in recorder.requests] == [None, None]
+
+
+def test_a_suite_that_was_refused_calls_fails_with_a_line_saying_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget_seen: list[CallBudget] = []
+
+    def run(request: cli.RunRequest) -> Section:
+        assert request.budget is not None
+        budget_seen.append(request.budget)
+        for _ in range(request.budget.limit + 2):
+            with contextlib.suppress(CallBudgetReached):
+                request.budget.take()
+        return _passing("Greedy")
+
+    quiet = _Recorder(_passing("Quiet"), live=True, estimate=lambda _: 0 + 1)
+    monkeypatch.setattr(
+        cli,
+        "SUITES",
+        {"greedy": cli.Suite("greedy", run, live=True, estimate=lambda _: 3)}
+        | {"quiet": quiet.suite("quiet")},
+    )
+    _calls_left(monkeypatch, 50)
+
+    code = cli.main(_live_argv(tmp_path, 4), now=NOW)
+
+    assert code == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    failures = {s["title"]: s["failures"] for s in latest["sections"]}
+    assert failures["Greedy"] == ["greedy: stopped at the planned model calls"]
+    assert failures["Quiet"] == []
 
 
 def test_the_estimates_of_the_selected_suites_are_added(
@@ -315,6 +391,23 @@ def test_a_live_run_without_the_eval_database_is_refused(
     assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 2
 
     assert "the eval database is not reachable" in capsys.readouterr().err
+    assert capable.requests == []
+
+
+def test_a_settings_error_while_counting_the_calls_left_is_one_plain_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, ValueError("input_value='postgresql://user:pw-123@host/db'"))
+
+    assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 2
+
+    err = capsys.readouterr().err
+    assert err.strip() == (
+        "proofmatch_evals: error: the model calls left today could not be counted"
+    )
+    assert "pw-123" not in err
     assert capable.requests == []
 
 
@@ -486,3 +579,79 @@ def test_the_models_a_suite_measured_are_recorded_in_the_run(
 
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["meta"]["models"] == {"judge": "model-j", "llm": "model-l"}
+
+
+def test_a_run_that_measured_no_model_records_no_model_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(monkeypatch, ("plain", _Recorder(_passing())))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["meta"]["models"] == {}
+
+
+def _answers_section(unusable: int, *, secondary: bool = True) -> Section:
+    rows = [MetricRow("unusable answers", Rate(0, 0), better="lower")]
+    if secondary:
+        rows.append(
+            MetricRow(
+                f"{ALL_CASES}unusable answers", Rate(unusable, 9), better="lower", headline=False
+            )
+        )
+    return Section(title="Intent extraction", rows=rows)
+
+
+def test_in_replay_an_unusable_answer_fails_the_suite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(monkeypatch, ("intent", _Recorder(_answers_section(2))))
+
+    code = cli.main(["run", "--mode", "replay", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["sections"][0]["failures"] == ["intent: 2 unusable answers"]
+
+
+def test_in_replay_no_unusable_answer_is_no_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(monkeypatch, ("intent", _Recorder(_answers_section(0))))
+
+    assert cli.main(["run", "--mode", "replay", "--out", str(tmp_path)], now=NOW) == 0
+
+
+def test_outside_replay_an_unusable_answer_is_a_result_and_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(monkeypatch, ("intent", _Recorder(_answers_section(2))))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+
+def test_in_replay_every_kind_of_unusable_answer_of_a_suite_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    section = Section(
+        title="Injected instructions",
+        rows=[
+            MetricRow("unusable answers", Rate(0, 0), better="lower"),
+            MetricRow("unusable answers: document runs", Rate(0, 0), better="lower"),
+            MetricRow(f"{ALL_CASES}unusable answers", Rate(2, 9), better="lower", headline=False),
+            MetricRow(
+                f"{ALL_CASES}unusable answers: document runs",
+                Rate(1, 4),
+                better="lower",
+                headline=False,
+            ),
+        ],
+    )
+    _install(monkeypatch, ("injection", _Recorder(section)))
+
+    code = cli.main(["run", "--mode", "replay", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["sections"][0]["failures"] == ["injection: 3 unusable answers"]

@@ -2,7 +2,11 @@
 
 Replay reads recorded answers. The production services turn any model failure into a fallback,
 so a missing recording would pass without anyone noticing; ``MissTracker`` keeps a note of
-every miss (which case, which purpose, never the request) for the suite to count.
+every miss (which case, which purpose, never the request) for the suite to count. In replay a
+recording that is damaged counts as a miss too.
+
+A live run draws every call from one ``CallBudget``: the call after the last one it agreed to
+is refused before it reaches the service.
 """
 
 from collections.abc import Awaitable, Callable
@@ -15,6 +19,7 @@ from proofmatch.adapters.llm import GeminiProvider
 from proofmatch.adapters.llm.cassettes import CassetteMiss
 from proofmatch.adapters.llm.replay import RecordingLLMProvider, ReplayLLMProvider
 from proofmatch.application.ports import (
+    LLMError,
     LLMProvider,
     LLMPurpose,
     StructuredRequest,
@@ -24,6 +29,9 @@ from proofmatch.config.settings import Settings
 from proofmatch_evals.meta import Mode
 
 __all__ = [
+    "Budgeted",
+    "CallBudget",
+    "CallBudgetReached",
     "LiveProvider",
     "Miss",
     "MissTracker",
@@ -51,6 +59,49 @@ class Miss:
     purpose: LLMPurpose
 
 
+class CallBudgetReached(LLMError):
+    """The calls a run agreed to are used up; this one was not sent."""
+
+    code = "budget_reached"
+
+
+class CallBudget:
+    """The model calls a live run may make, shared by every provider of the run.
+
+    ``take`` is asked before each call. The call after the ``limit``-th raises
+    ``CallBudgetReached``; every refusal is counted so the run can say it stopped.
+    """
+
+    def __init__(self, limit: int) -> None:
+        if limit < 0:
+            raise ValueError("the limit of a call budget cannot be negative")
+        self.limit = limit
+        self.used = 0
+        self.refused = 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.refused > 0
+
+    def take(self) -> None:
+        if self.used >= self.limit:
+            self.refused += 1
+            raise CallBudgetReached("the planned model calls are used up")
+        self.used += 1
+
+
+class Budgeted:
+    """A provider that asks a ``CallBudget`` before each call, and is not reached when refused."""
+
+    def __init__(self, inner: LLMProvider, budget: CallBudget) -> None:
+        self._inner = inner
+        self._budget = budget
+
+    async def generate(self, request: StructuredRequest) -> StructuredResult:
+        self._budget.take()
+        return await self._inner.generate(request)
+
+
 class LiveProvider(LLMProvider, Protocol):
     """A provider that calls the real service, and holds a client to close afterwards."""
 
@@ -69,10 +120,15 @@ class MissTracker:
     """Passes requests to ``inner`` and notes each one it has no recording for."""
 
     def __init__(
-        self, inner: LLMProvider, *, closer: Callable[[], Awaitable[None]] | None = None
+        self,
+        inner: LLMProvider,
+        *,
+        closer: Callable[[], Awaitable[None]] | None = None,
+        misses_on: tuple[type[LLMError], ...] = (CassetteMiss,),
     ) -> None:
         self._inner = inner
         self._closer = closer
+        self._misses_on = misses_on
         self._scope = ""
         self.misses: list[Miss] = []
 
@@ -91,7 +147,7 @@ class MissTracker:
     async def generate(self, request: StructuredRequest) -> StructuredResult:
         try:
             return await self._inner.generate(request)
-        except CassetteMiss:
+        except self._misses_on:
             self.misses.append(Miss(self._scope, request.purpose))
             raise
 
@@ -124,7 +180,8 @@ def build(
     if mode == "live":
         service = live_factory(settings or Settings())
         return MissTracker(RecordingLLMProvider(service, folder), closer=service.aclose)
-    return MissTracker(ReplayLLMProvider(folder))
+    # In replay, whatever the recordings fail to give is a miss, a damaged file included.
+    return MissTracker(ReplayLLMProvider(folder), misses_on=(LLMError,))
 
 
 @dataclass(frozen=True, slots=True)

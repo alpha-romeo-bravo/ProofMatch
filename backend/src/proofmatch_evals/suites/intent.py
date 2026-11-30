@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
 from proofmatch_evals.suites.reading import FIELDS, REQUIRED, read_messages_async
 
@@ -47,6 +47,7 @@ TITLE: Final = "Intent extraction"
 _OVERALL: Final = "accuracy: all fields"
 _INVENTED: Final = "hallucinated fields"
 _ASKS: Final = "correct clarification"
+_UNUSABLE: Final = "unusable answers"
 _MAX_CASES_NAMED: Final = 5
 
 
@@ -92,6 +93,50 @@ def parse_case(case: EvalCase) -> ParsedCase:
     return ParsedCase(case.id, text, fields, tuple(absent), frozenset(asks))
 
 
+@dataclass(frozen=True, slots=True)
+class _Scored:
+    """How one recorded case was read."""
+
+    case_id: str
+    #: For each field the case expects: whether the reading got it.
+    fields: dict[str, bool]
+    #: The fields the case says are absent, and how many of them the model set anyway.
+    absent: int
+    invented: int
+    #: Whether the fields still missing are exactly the expected ones.
+    right_question: bool
+    #: Whether the extraction gave nothing usable.
+    unusable: bool
+
+
+def _rows(scored: list[_Scored], present: set[str], keep: Keep) -> list[MetricRow]:
+    kept = [item for item in scored if keep(item.case_id)]
+    tries = {name: sum(name in item.fields for item in kept) for name in FIELDS}
+    hits = {name: sum(item.fields.get(name, False) for item in kept) for name in FIELDS}
+    rows = [
+        MetricRow(f"accuracy: {name}", Rate(hits[name], tries[name]), better="higher")
+        for name in FIELDS
+        if name in present
+    ]
+    rows.append(MetricRow(_OVERALL, Rate(sum(hits.values()), sum(tries.values())), better="higher"))
+    rows.append(
+        MetricRow(
+            _INVENTED,
+            Rate(sum(item.invented for item in kept), sum(item.absent for item in kept)),
+            better="lower",
+        )
+    )
+    rows.append(
+        MetricRow(
+            _ASKS, Rate(sum(item.right_question for item in kept), len(kept)), better="higher"
+        )
+    )
+    rows.append(
+        MetricRow(_UNUSABLE, Rate(sum(item.unusable for item in kept), len(kept)), better="lower")
+    )
+    return rows
+
+
 def _matches(name: str, actual: Any, expected: int | str) -> bool:
     if actual is None:
         return False
@@ -133,46 +178,41 @@ async def measure_async(dataset: Dataset, provider: Scoped, *, model: str) -> Se
     if unrecorded:
         failures.append(f"{NAME}: {unrecorded} of {len(parsed)} cases not recorded")
 
-    hits: dict[str, int] = dict.fromkeys(FIELDS, 0)
-    tries: dict[str, int] = dict.fromkeys(FIELDS, 0)
-    invented = absent_total = right_questions = unusable = 0
     wrong: list[str] = []
     made_up: list[str] = []
     off_questions: list[str] = []
+    scored: list[_Scored] = []
 
     for item in recorded:
         reading = readings[item.case_id]
-        unusable += reading.plain is None
         plain = reading.plain or {}
-        misses = [
-            name
+        found = {
+            name: _matches(name, plain.get(name), expected)
             for name, expected in item.fields.items()
-            if not _matches(name, plain.get(name), expected)
-        ]
-        for name, expected in item.fields.items():
-            tries[name] += 1
-            hits[name] += _matches(name, plain.get(name), expected)
+        }
+        misses = [name for name, right in found.items() if not right]
         if misses:
             wrong.append(f"{item.case_id}: {', '.join(misses)}")
-        absent_total += len(item.absent)
         extra = [name for name in item.absent if plain.get(name) is not None]
-        invented += len(extra)
         if extra:
             made_up.append(f"{item.case_id}: {', '.join(extra)}")
-        if reading.missing == item.asks:
-            right_questions += 1
-        else:
+        right_question = reading.missing == item.asks
+        if not right_question:
             off_questions.append(item.case_id)
+        scored.append(
+            _Scored(
+                item.case_id,
+                found,
+                absent=len(item.absent),
+                invented=len(extra),
+                right_question=right_question,
+                unusable=reading.plain is None,
+            )
+        )
+    unusable = sum(item.unusable for item in scored)
 
     present = {name for item in parsed for name in item.fields}
-    rows = [
-        MetricRow(f"accuracy: {name}", Rate(hits[name], tries[name]))
-        for name in FIELDS
-        if name in present
-    ]
-    rows.append(MetricRow(_OVERALL, Rate(sum(hits.values()), sum(tries.values()))))
-    rows.append(MetricRow(_INVENTED, Rate(invented, absent_total)))
-    rows.append(MetricRow(_ASKS, Rate(right_questions, len(recorded))))
+    rows = rows_for([dataset], lambda keep: _rows(scored, present, keep))
 
     notes = [
         "A field counts as invented when the model's answer set it although the message does "
@@ -206,7 +246,7 @@ def estimate(datasets_dir: Path) -> int:
 async def _measure_in_pass(request: "RunRequest", dataset: Dataset) -> Section:
     tracker = providers.build(request.mode, request.cassettes_dir / NAME)
     try:
-        async with stack.metered(request.mode, tracker) as provider:
+        async with stack.metered(request.mode, tracker, budget=request.budget) as provider:
             return await measure_async(dataset, provider, model=providers.model_ids().llm)
     finally:
         await tracker.aclose()

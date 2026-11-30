@@ -122,3 +122,9 @@ def test_run_uses_the_production_ranker() -> None:
     section = invariance.run(request)
 
     assert section.failures == []
+
+
+def test_the_row_has_the_direction_the_table_gives_it() -> None:
+    from tests.unit.evals import directions
+
+    directions.check("invariance", invariance.measure(invariance.rank_by_production_ranker))

@@ -354,7 +354,7 @@ def measure(rank: Ranker) -> Section:
         )
     return Section(
         title="Ranking invariance",
-        rows=[MetricRow(_ROW, Rate(result.unchanged, result.trials))],
+        rows=[MetricRow(_ROW, Rate(result.unchanged, result.trials), better="higher")],
         notes=notes,
         failures=failures,
     )

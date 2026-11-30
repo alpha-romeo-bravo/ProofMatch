@@ -18,11 +18,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
+from proofmatch.application.explaining import JUDGE_UNAVAILABLE, MODEL_UNAVAILABLE
 from proofmatch.domain.verifier import BlockReason
 from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import RunOutcome
 from proofmatch_evals.stats import Rate, percentile
 
@@ -33,6 +34,7 @@ __all__ = [
     "DATASET",
     "MATCHED_RUN_CALLS",
     "NAME",
+    "UNUSABLE_REASONS",
     "ParsedCase",
     "estimate",
     "measure",
@@ -48,6 +50,9 @@ TITLE: Final = "Scenarios"
 _HELD: Final = "scenario expectations held"
 _SHOWN: Final = "claims shown"
 _DEGRADED: Final = "runs degraded"
+_UNUSABLE: Final = "unusable answers"
+#: The reasons a run gives when the model's answer could not be used.
+UNUSABLE_REASONS: Final = frozenset({MODEL_UNAVAILABLE, JUDGE_UNAVAILABLE})
 _PRICE: Final = "price $0 on the free tier; no billing account is linked."
 _MAX_CASES_NAMED: Final = 8
 
@@ -135,6 +140,42 @@ def parse_case(case: EvalCase) -> ParsedCase:
     )
 
 
+def _rows(runs: Mapping[str, RunOutcome], held: Mapping[str, bool], keep: Keep) -> list[MetricRow]:
+    """The rows over the recorded runs of the cases ``keep`` accepts."""
+    kept = [case_id for case_id in runs if keep(case_id)]
+    # The server's fact claims are its own wording and can never be blocked, so the shares of
+    # claims shown and blocked are over the drafted claims only.
+    shown = sum(runs[case_id].shown - runs[case_id].fact_claims for case_id in kept)
+    blocked: dict[str, int] = dict.fromkeys((reason.value for reason in BlockReason), 0)
+    for case_id in kept:
+        for reason, count in runs[case_id].blocked.items():
+            blocked[reason] = blocked.get(reason, 0) + count
+    claims = shown + sum(blocked.values())
+    return [
+        MetricRow(_HELD, Rate(sum(held[case_id] for case_id in kept), len(kept)), better="higher"),
+        MetricRow(_SHOWN, Rate(shown, claims), better="none"),
+        *(
+            MetricRow(f"claims blocked: {reason}", Rate(count, claims), better="lower")
+            for reason, count in blocked.items()
+        ),
+        MetricRow(
+            _DEGRADED,
+            Rate(sum(runs[case_id].status == "COMPLETED_DEGRADED" for case_id in kept), len(kept)),
+            better="lower",
+        ),
+        MetricRow(
+            _UNUSABLE,
+            Rate(
+                sum(
+                    bool(UNUSABLE_REASONS & set(runs[case_id].degraded_reasons)) for case_id in kept
+                ),
+                len(kept),
+            ),
+            better="lower",
+        ),
+    ]
+
+
 def _disagreements(case: ParsedCase, outcome: RunOutcome) -> list[str]:
     found: list[str] = []
     if outcome.status != case.status:
@@ -186,39 +227,26 @@ async def measure(
     if unrecorded:
         failures.append(f"{NAME}: {unrecorded} of {len(parsed)} cases not recorded")
 
-    held = 0
+    held: dict[str, bool] = {}
     not_held: list[str] = []
-    shown = 0
-    blocked: dict[str, int] = dict.fromkeys((reason.value for reason in BlockReason), 0)
-    degraded = 0
     for item in recorded:
-        outcome = outcomes[item.case_id]
-        problems = _disagreements(item, outcome)
+        problems = _disagreements(item, outcomes[item.case_id])
+        held[item.case_id] = not problems
         if problems:
             not_held.append(f"expectation not held: {item.case_id}: {'; '.join(problems)}")
-        else:
-            held += 1
-        shown += outcome.shown
-        for reason, count in outcome.blocked.items():
-            blocked[reason] = blocked.get(reason, 0) + count
-        degraded += outcome.status == "COMPLETED_DEGRADED"
 
-    claims = shown + sum(blocked.values())
-    rows = [
-        MetricRow(_HELD, Rate(held, len(recorded))),
-        MetricRow(_SHOWN, Rate(shown, claims)),
-        *(
-            MetricRow(f"claims blocked: {reason}", Rate(count, claims))
-            for reason, count in blocked.items()
-        ),
-        MetricRow(_DEGRADED, Rate(degraded, len(recorded))),
-    ]
+    runs = {item.case_id: outcomes[item.case_id] for item in recorded}
+    rows = rows_for([dataset], lambda keep: _rows(runs, held, keep))
     notes = [
         "A run holds its expectations when it ends in the expected status, finds a match or "
         "not as expected, ranks at least the expected number of offers and shows a "
         "conditional-fee product as expected.",
         "Scenario expectations check the matching outcome; they were set from one run of the "
         "rules and are not model accuracy.",
+        "Claims shown and blocked count the drafted claims only: the server's own fact claims "
+        "are not counted, since they cannot be blocked.",
+        "Unusable answers are the runs that gave model_unavailable or judge_unavailable as a "
+        "reason for degrading.",
     ]
     notes += not_held[:_MAX_CASES_NAMED]
     if len(not_held) > _MAX_CASES_NAMED:
@@ -236,14 +264,16 @@ async def measure(
 
 
 def estimate(datasets_dir: Path) -> int:
-    """The most model calls the cases can make: an extraction each, and a match adds the rest."""
+    """The most model calls the cases can make: every case counted as a run that finds offers,
+    whatever it expects, since a model may read a message differently than a case expects."""
     dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
-    cases = [parse_case(case) for case in dataset.cases]
-    return sum(_EXTRACT_CALLS + (0 if case.no_match else _MATCH_CALLS) for case in cases)
+    return len([parse_case(case) for case in dataset.cases]) * MATCHED_RUN_CALLS
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:
-    async with stack.open(request.mode, cassettes=request.cassettes_dir / NAME) as eval_stack:
+    async with stack.open(
+        request.mode, cassettes=request.cassettes_dir / NAME, budget=request.budget
+    ) as eval_stack:
         provider = eval_stack.provider
         if provider is None:  # an offline stack has none; run() has refused offline already
             raise ModeNotSupported(providers.NEEDS_MODEL)

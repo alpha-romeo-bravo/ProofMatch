@@ -1,15 +1,28 @@
 """Where the model answers of an eval come from, and how a missing recording is noticed."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from proofmatch.adapters.llm.cassettes import CassetteMiss, write_cassette
+from proofmatch.adapters.llm.cassettes import CassetteMiss, request_key, write_cassette
 from proofmatch.adapters.llm.fake import FakeLLMProvider
-from proofmatch.application.ports import LLMRefused, StructuredRequest, StructuredResult
+from proofmatch.application.ports import (
+    LLMError,
+    LLMRefused,
+    LLMUnavailable,
+    StructuredRequest,
+    StructuredResult,
+)
 from proofmatch.config.settings import Settings
 from proofmatch_evals import providers
-from proofmatch_evals.providers import MissTracker, ModeNotSupported
+from proofmatch_evals.providers import (
+    Budgeted,
+    CallBudget,
+    CallBudgetReached,
+    MissTracker,
+    ModeNotSupported,
+)
 from tests.fakes import make_llm_request
 
 pytestmark = pytest.mark.anyio
@@ -203,3 +216,105 @@ def test_a_run_id_is_the_same_every_time_and_differs_by_suite_and_case() -> None
     assert providers.run_id("intent", "intent-01") == providers.run_id("intent", "intent-01")
     assert providers.run_id("intent", "intent-01") != providers.run_id("intent", "intent-02")
     assert providers.run_id("intent", "intent-01") != providers.run_id("judge", "intent-01")
+
+
+# ---- a damaged recording is a miss in replay ----
+
+
+async def test_a_damaged_recording_is_noted_as_a_miss_in_replay(tmp_path: Path) -> None:
+    request = make_llm_request()
+    (tmp_path / f"{request_key(request)}.json").write_text("{not json", encoding="utf-8")
+    provider = providers.build("replay", tmp_path)
+    provider.enter("case-1")
+
+    with pytest.raises(LLMUnavailable):
+        await provider.generate(request)
+
+    assert provider.missed("case-1")
+    assert [(miss.scope, miss.purpose) for miss in provider.misses] == [("case-1", "extract")]
+
+
+async def test_a_model_failure_of_the_live_service_is_still_not_a_miss(
+    tmp_path: Path, make_settings: Callable[..., Settings]
+) -> None:
+    class _Failing:
+        async def generate(self, request: StructuredRequest) -> StructuredResult:
+            raise LLMUnavailable("down", retryable=True)
+
+        async def aclose(self) -> None:
+            return None
+
+    provider = providers.build(
+        "live", tmp_path, settings=make_settings(), live_factory=lambda settings: _Failing()
+    )
+    provider.enter("case-1")
+
+    with pytest.raises(LLMUnavailable):
+        await provider.generate(make_llm_request())
+
+    assert provider.misses == []
+
+
+# ---- the call budget of a live run ----
+
+
+def test_a_budget_lets_through_as_many_calls_as_its_limit_and_refuses_the_next() -> None:
+    budget = CallBudget(2)
+
+    budget.take()
+    budget.take()
+    with pytest.raises(CallBudgetReached):
+        budget.take()
+
+    assert (budget.limit, budget.used, budget.refused) == (2, 2, 1)
+    assert budget.exhausted
+
+
+def test_a_refused_call_is_not_counted_as_used_and_every_refusal_is_counted() -> None:
+    budget = CallBudget(1)
+    budget.take()
+
+    for _ in range(3):
+        with pytest.raises(CallBudgetReached):
+            budget.take()
+
+    assert (budget.used, budget.refused) == (1, 3)
+
+
+def test_a_budget_of_nothing_refuses_the_first_call_and_a_negative_one_is_refused() -> None:
+    with pytest.raises(CallBudgetReached):
+        CallBudget(0).take()
+    with pytest.raises(ValueError, match="limit"):
+        CallBudget(-1)
+
+
+def test_running_out_of_budget_is_a_model_failure_the_services_already_handle() -> None:
+    assert issubclass(CallBudgetReached, LLMError)
+    assert CallBudgetReached.code == "budget_reached"
+
+
+async def test_a_provider_under_a_budget_is_not_reached_by_the_call_after_the_limit() -> None:
+    inner = _Closable()
+    budget = CallBudget(2)
+    provider = Budgeted(inner, budget)
+
+    await provider.generate(make_llm_request())
+    await provider.generate(make_llm_request())
+    with pytest.raises(CallBudgetReached):
+        await provider.generate(make_llm_request())
+
+    assert inner.requests == 2
+
+
+async def test_two_providers_draw_on_one_budget() -> None:
+    first, second = _Closable(), _Closable()
+    budget = CallBudget(3)
+    a, b = Budgeted(first, budget), Budgeted(second, budget)
+
+    await a.generate(make_llm_request())
+    await b.generate(make_llm_request())
+    await a.generate(make_llm_request())
+    with pytest.raises(CallBudgetReached):
+        await b.generate(make_llm_request())
+
+    assert (first.requests, second.requests) == (2, 1)

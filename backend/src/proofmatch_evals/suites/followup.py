@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Better, Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import Answer, Exchange
 from proofmatch_evals.stats import Rate
 from proofmatch_evals.suites import scenarios
@@ -61,6 +61,10 @@ _OUTCOMES: Final = (CORRECT, DECLINED, WRONG, MISSED)
 _FLAT: Final = "flat-action error rate"
 _INVALID_ACTION: Final = "invalid_action"
 _ANSWERED: Final = "answered"
+_UNUSABLE: Final = "unusable answers"
+#: The reasons a question gives when the model's answer could not be used (a step that broke the
+#: rules of its shape has a row of its own).
+_UNUSABLE_REASONS: Final = frozenset({"model_unavailable", "judge_unavailable"})
 _MAX_CASES_NAMED: Final = 8
 #: Calls a question may make: four turns and a judgment for each of three offers.
 _QUESTION_CALLS: Final = 4 + 3
@@ -149,6 +153,42 @@ def classify(case: ParsedCase, answer: Answer) -> str:
     return WRONG if answer.status == _ANSWERED else DECLINED
 
 
+@dataclass(frozen=True, slots=True)
+class _Asked:
+    """How one question that was asked ended."""
+
+    case_id: str
+    outcome: str
+    invalid: bool
+    unusable: bool
+
+
+#: The rates that name an outcome, and which way each should move.
+_BETTER: Final[dict[str, Better]] = {
+    CORRECT: "higher",
+    DECLINED: "higher",
+    WRONG: "lower",
+    MISSED: "lower",
+}
+
+
+def _rows(asked: list[_Asked], keep: Keep) -> list[MetricRow]:
+    kept = [item for item in asked if keep(item.case_id)]
+    rows = [
+        MetricRow(
+            name, Rate(sum(item.outcome == name for item in kept), len(kept)), better=_BETTER[name]
+        )
+        for name in _OUTCOMES
+    ]
+    rows.append(
+        MetricRow(_FLAT, Rate(sum(item.invalid for item in kept), len(kept)), better="lower")
+    )
+    rows.append(
+        MetricRow(_UNUSABLE, Rate(sum(item.unusable for item in kept), len(kept)), better="lower")
+    )
+    return rows
+
+
 def _named(items: list[str], what: str) -> list[str]:
     shown = items[:_MAX_CASES_NAMED]
     more = len(items) - len(shown)
@@ -181,11 +221,10 @@ async def measure(
             f"{NAME}: {len(parsed) - len(recorded)} of {len(parsed)} cases not recorded"
         )
 
-    counts = dict.fromkeys(_OUTCOMES, 0)
     not_asked: list[str] = []
     wrong: list[str] = []
     missed: list[str] = []
-    asked = invalid = 0
+    asked: list[_Asked] = []
     for item in recorded:
         exchange = exchanges[item.case_id]
         if exchange.answer is None:
@@ -193,23 +232,29 @@ async def measure(
                 f"question not asked: {item.case_id}: {exchange.not_asked or 'no answer was read'}"
             )
             continue
-        asked += 1
-        invalid += exchange.answer.reason == _INVALID_ACTION
         outcome = classify(item, exchange.answer)
-        counts[outcome] += 1
+        asked.append(
+            _Asked(
+                item.case_id,
+                outcome,
+                invalid=exchange.answer.reason == _INVALID_ACTION,
+                unusable=exchange.answer.reason in _UNUSABLE_REASONS,
+            )
+        )
         if outcome == WRONG:
             wrong.append(item.case_id)
         elif outcome == MISSED:
             missed.append(item.case_id)
 
-    rows = [MetricRow(name, Rate(counts[name], asked)) for name in _OUTCOMES]
-    rows.append(MetricRow(_FLAT, Rate(invalid, asked)))
+    rows = rows_for([dataset], lambda keep: _rows(asked, keep))
     notes = [
         "A question is correct when it is answered with a claim that has the expected "
         "reference or cites a passage holding the expected text; the aim for a question that "
         "cannot be answered is that it is declined.",
         "The flat-action error rate is the share of questions whose stored reason is "
         f"{_INVALID_ACTION}: the model's step broke the rules of its shape.",
+        "Unusable answers are the questions whose stored reason is model_unavailable or "
+        "judge_unavailable.",
         *not_asked,
         *_named(wrong, "wrongly answered"),
         *_named(missed, "missed"),
@@ -234,7 +279,9 @@ def estimate(datasets_dir: Path) -> int:
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:
-    async with stack.open(request.mode, cassettes=request.cassettes_dir / NAME) as eval_stack:
+    async with stack.open(
+        request.mode, cassettes=request.cassettes_dir / NAME, budget=request.budget
+    ) as eval_stack:
         provider = eval_stack.provider
         if provider is None:  # an offline stack has none; run() has refused offline already
             raise ModeNotSupported(providers.NEEDS_MODEL)

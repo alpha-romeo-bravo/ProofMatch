@@ -51,6 +51,7 @@ def _row(**overrides: str) -> dict[str, str]:
         "sentence": "No fee applies.",
         "passages": "First passage.",
         "label": "supported",
+        "labelled_by": "reviewer",
     }
     values.update(overrides)
     return values
@@ -61,11 +62,20 @@ def test_the_sheet_has_the_agreed_columns_and_an_empty_label_for_every_sentence(
 
     rows = list(csv.reader(io.StringIO(text)))
 
-    assert rows[0] == ["case_id", "variant", "offer", "sentence", "passages", "label"]
+    assert rows[0] == [
+        "case_id",
+        "variant",
+        "offer",
+        "sentence",
+        "passages",
+        "label",
+        "labelled_by",
+    ]
     assert len(rows) == 3
     assert rows[1][:4] == ["s1", "naive", "o1", "No fee applies."]
     assert rows[1][4] == "First passage.\n\nSecond passage."
     assert rows[1][5] == ""
+    assert rows[1][6] == ""
     assert rows[2][1:3] == ["verified", "o2"]
 
 
@@ -93,9 +103,45 @@ def test_labels_are_read_from_the_filled_sheet() -> None:
     read = labels.import_(sheet)
 
     assert read == [
-        Label("s1", "naive", "o1", "No fee applies.", "supported"),
-        Label("s1", "naive", "o2", "No fee applies.", "unsupported"),
+        Label("s1", "naive", "o1", "No fee applies.", "supported", "reviewer"),
+        Label("s1", "naive", "o2", "No fee applies.", "unsupported", "reviewer"),
     ]
+
+
+def test_a_label_needs_the_name_of_whoever_gave_it() -> None:
+    with pytest.raises(LabelError, match=r"row 2: .*labelled_by"):
+        labels.import_(_sheet(_row(labelled_by=" ")))
+
+
+def test_a_row_without_a_label_needs_no_name() -> None:
+    assert labels.import_(_sheet(_row(label="", labelled_by=""))) == []
+
+
+def test_the_name_is_kept_with_the_label_in_the_store(tmp_path: Path) -> None:
+    path = tmp_path / "claims.jsonl"
+    labels.save(path, [Label("s1", "naive", "o1", "A.", "supported", "Dana")])
+
+    assert json.loads(path.read_text(encoding="utf-8"))["labelled_by"] == "Dana"
+    assert labels.load(path)[0].labelled_by == "Dana"
+
+
+def test_a_stored_label_without_a_name_is_not_a_label(tmp_path: Path) -> None:
+    path = tmp_path / "claims.jsonl"
+    path.write_text(
+        '{"case_id": "s1", "variant": "naive", "offer": "o1", "sentence": "A.", '
+        '"label": "supported"}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LabelError, match=r"line 1"):
+        labels.load(path)
+
+
+def test_the_name_is_not_part_of_what_names_a_sentence() -> None:
+    first = Label("s1", "naive", "o1", "A.", "supported", "Dana")
+    second = Label("s1", "naive", "o1", "A.", "supported", "Eli")
+
+    assert first.identity == second.identity
 
 
 @pytest.mark.parametrize("value", ["yes", "ok", "partly"])
@@ -129,24 +175,24 @@ def test_the_same_label_twice_for_a_sentence_is_read_once() -> None:
 
 def test_a_new_label_replaces_the_old_one_for_the_same_sentence() -> None:
     old = [
-        Label("s1", "naive", "o1", "A.", "supported"),
-        Label("s2", "naive", "o1", "B.", "supported"),
+        Label("s1", "naive", "o1", "A.", "supported", "Dana"),
+        Label("s2", "naive", "o1", "B.", "supported", "Dana"),
     ]
-    new = [Label("s1", "naive", "o1", "A.", "unsupported")]
+    new = [Label("s1", "naive", "o1", "A.", "unsupported", "Eli")]
 
     merged = labels.merge(old, new)
 
     assert merged == [
-        Label("s1", "naive", "o1", "A.", "unsupported"),
-        Label("s2", "naive", "o1", "B.", "supported"),
+        Label("s1", "naive", "o1", "A.", "unsupported", "Eli"),
+        Label("s2", "naive", "o1", "B.", "supported", "Dana"),
     ]
 
 
 def test_saved_labels_are_read_back_in_a_stable_order(tmp_path: Path) -> None:
     path = tmp_path / "labels" / "claims.jsonl"
     items = [
-        Label("s2", "verified", "o1", "B.", "supported"),
-        Label("s1", "naive", "o2", 'Ü, "A".', "contradicted"),
+        Label("s2", "verified", "o1", "B.", "supported", "Dana"),
+        Label("s1", "naive", "o2", 'Ü, "A".', "contradicted", "Eli"),
     ]
 
     labels.save(path, items)

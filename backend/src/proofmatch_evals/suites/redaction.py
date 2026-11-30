@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from proofmatch.domain.redaction import RedactionType, redact
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
 
 if TYPE_CHECKING:
@@ -61,13 +61,42 @@ def _parse(case: EvalCase) -> _Parsed:
     return _Parsed(text=text, redacted=tuple(redacted), kept=tuple(kept))
 
 
-def measure(dataset: Dataset) -> Section:
-    """Run the redactor over every case. A malformed case is a failure and is not counted."""
+@dataclass(frozen=True, slots=True)
+class _Checked:
+    """What the redactor did with one case."""
+
+    case_id: str
+    #: Each identifier that had to go, with whether it did.
+    recalled: tuple[tuple[RedactionType, bool], ...]
+    kept: int
+    kept_altered: int
+
+
+def _rows(checked: list[_Checked], keep: Keep) -> list[MetricRow]:
     expected: Counter[RedactionType] = Counter()
     recalled: Counter[RedactionType] = Counter()
-    kept_total = 0
-    kept_altered = 0
+    kept_total = kept_altered = 0
+    for item in checked:
+        if not keep(item.case_id):
+            continue
+        for kind, found in item.recalled:
+            expected[kind] += 1
+            recalled[kind] += found
+        kept_total += item.kept
+        kept_altered += item.kept_altered
+    rows = [
+        MetricRow(f"recall: {kind.value}", Rate(recalled[kind], expected[kind]))
+        for kind in RedactionType
+    ]
+    rows.append(MetricRow(_OVERALL, Rate(recalled.total(), expected.total())))
+    rows.append(MetricRow(_KEPT, Rate(kept_altered, kept_total), better="lower"))
+    return rows
+
+
+def measure(dataset: Dataset) -> Section:
+    """Run the redactor over every case. A malformed case is a failure and is not counted."""
     failures: list[str] = []
+    checked: list[_Checked] = []
 
     for case in dataset.cases:
         try:
@@ -76,19 +105,19 @@ def measure(dataset: Dataset) -> Section:
             failures.append(str(error))
             continue
         result = redact(parsed.text)
-        for kind, value in parsed.redacted:
-            expected[kind] += 1
-            if value not in result.text and result.counts.get(kind, 0) > 0:
-                recalled[kind] += 1
-        kept_total += len(parsed.kept)
-        kept_altered += sum(part not in result.text for part in parsed.kept)
+        checked.append(
+            _Checked(
+                case.id,
+                recalled=tuple(
+                    (kind, value not in result.text and result.counts.get(kind, 0) > 0)
+                    for kind, value in parsed.redacted
+                ),
+                kept=len(parsed.kept),
+                kept_altered=sum(part not in result.text for part in parsed.kept),
+            )
+        )
 
-    rows = [
-        MetricRow(f"recall: {kind.value}", Rate(recalled[kind], expected[kind]))
-        for kind in RedactionType
-    ]
-    rows.append(MetricRow(_OVERALL, Rate(recalled.total(), expected.total())))
-    rows.append(MetricRow(_KEPT, Rate(kept_altered, kept_total)))
+    rows = rows_for([dataset], lambda keep: _rows(checked, keep))
     notes = [
         "Recall counts an identifier when its text is gone and the redactor counted its type.",
         "Kept text altered is the share of look-alike text (amounts, terms, years, rates) that "

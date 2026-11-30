@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from proofmatch_evals import cli, gate
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, Better, MetricRow, Section
 from proofmatch_evals.stats import Rate
+from tests.unit.evals import directions
 
 CAUGHT = "mutations/wrong_chunk: caught by code checks"
 BLOCKED = "mutations/correct claims blocked"
@@ -41,8 +42,7 @@ def test_a_metric_that_matches_its_baseline_is_ok() -> None:
 
 
 def test_rates_are_compared_as_fractions_not_counts() -> None:
-    result = gate.compare({CAUGHT: gate.Counts(18, 20)}, _baseline(**{CAUGHT: (9, 10)}))
-    assert result.passed
+    assert gate._held(gate.Counts(18, 20), gate.Counts(9, 10))
 
 
 def test_a_catch_rate_below_the_baseline_fails() -> None:
@@ -58,22 +58,33 @@ def test_a_rate_that_improves_is_ok() -> None:
 
 def test_comparing_uses_whole_numbers() -> None:
     # 1/3 is below 333/1000 only by a float rounding choice; exactly, 1/3 is greater.
-    assert gate.compare({CAUGHT: gate.Counts(1, 3)}, _baseline(**{CAUGHT: (333, 1000)})).passed
-    assert not gate.compare({CAUGHT: gate.Counts(333, 1000)}, _baseline(**{CAUGHT: (1, 3)})).passed
+    assert gate._held(gate.Counts(1, 3), gate.Counts(333, 1000))
+    assert not gate._held(gate.Counts(333, 1000), gate.Counts(1, 3))
 
 
 @pytest.mark.parametrize("name", [BLOCKED, KEPT])
 def test_a_lower_is_better_rate_fails_when_it_rises(name: str) -> None:
-    worse = gate.compare({name: gate.Counts(2, 10)}, _baseline(**{name: (1, 10)}))
-    better = gate.compare({name: gate.Counts(0, 10)}, _baseline(**{name: (1, 10)}))
+    worse = gate.compare({name: gate.Counts(2, 10, "lower")}, _baseline(**{name: (1, 10)}))
+    better = gate.compare({name: gate.Counts(0, 10, "lower")}, _baseline(**{name: (1, 10)}))
 
     assert not worse.passed
     assert worse.lines == [f"{name}: measured 2/10 vs baseline 1/10 — above"]
     assert better.passed
 
 
-def test_the_rows_where_lower_is_better_are_named_in_a_table() -> None:
-    assert frozenset({BLOCKED, KEPT}) == gate.LOWER_IS_BETTER
+def test_the_direction_is_the_row_s_own_and_not_a_table_of_names() -> None:
+    assert not hasattr(gate, "LOWER_IS_BETTER")
+    assert gate.Counts(1, 2, "lower") == gate.Counts(1, 2)
+
+
+def test_a_dataset_that_changed_size_fails_until_the_baseline_is_updated_by_hand() -> None:
+    result = gate.compare({CAUGHT: gate.Counts(9, 9)}, _baseline(**{CAUGHT: (9, 10)}))
+
+    assert not result.passed
+    assert result.lines == [
+        f"{CAUGHT}: measured 9/9 vs baseline 9/10 — "
+        "dataset size changed: run --update-baseline by hand"
+    ]
 
 
 def test_a_baseline_metric_missing_from_the_run_fails() -> None:
@@ -125,6 +136,62 @@ def test_metrics_are_named_by_suite_and_row_and_unmeasured_rows_are_left_out() -
         CAUGHT: gate.Counts(3, 4),
         KEPT: gate.Counts(0, 5),
     }
+
+
+def _rows_section(*rows: MetricRow) -> dict[str, Section]:
+    return {"suite": Section(title="Suite", rows=list(rows))}
+
+
+def test_a_metric_carries_the_direction_its_row_was_given() -> None:
+    sections = _rows_section(
+        MetricRow("up", Rate(1, 2), better="higher"), MetricRow("down", Rate(1, 2), better="lower")
+    )
+
+    measured = gate.metrics_of(sections)
+
+    assert measured["suite/up"].better == "higher"
+    assert measured["suite/down"].better == "lower"
+
+
+def test_a_row_that_only_describes_the_data_is_never_gated() -> None:
+    sections = _rows_section(
+        MetricRow("seen", Rate(1, 2), better="none"), MetricRow("up", Rate(1, 2))
+    )
+
+    assert set(gate.metrics_of(sections)) == {"suite/up"}
+
+
+def test_all_case_rows_are_the_ones_gated_while_a_section_has_them() -> None:
+    sections = _rows_section(
+        MetricRow("up", Rate(0, 0)),
+        MetricRow(f"{ALL_CASES}up", Rate(3, 4), headline=False),
+    )
+
+    assert gate.metrics_of(sections) == {f"suite/{ALL_CASES}up": gate.Counts(3, 4)}
+
+
+def test_the_gate_says_which_kind_of_row_it_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sections = {
+        "judge": Section(
+            title="Judge",
+            rows=[
+                MetricRow("agreement", Rate(0, 0)),
+                MetricRow(f"{ALL_CASES}agreement", Rate(3, 4), headline=False),
+            ],
+        ),
+        "invariance": _section("Ranking invariance", order=(36, 36)),
+    }
+    path = _write(
+        tmp_path / "b.json", **{f"judge/{ALL_CASES}agreement": (3, 4), "invariance/order": (36, 36)}
+    )
+
+    assert gate.run(sections, path, update=False, notices=[]) == 0
+
+    out = capsys.readouterr().out
+    assert "judge: gating the all-cases rows (unreviewed cases included)" in out
+    assert "invariance: gating its rows" in out
 
 
 # --- the baseline file ----------------------------------------------------------------------
@@ -296,7 +363,7 @@ def test_a_suite_with_no_recordings_is_skipped_with_a_notice(tmp_path: Path) -> 
     (tmp_path / "judge").mkdir()
     (tmp_path / "judge" / ".gitkeep").write_text("", encoding="utf-8")
 
-    joined, notices = gate.plan(["intent", "judge"], tmp_path)
+    joined, notices = gate.plan({"intent": False, "judge": False}, tmp_path)
 
     assert joined == []
     assert notices == ["intent: no recordings, not gated", "judge: no recordings, not gated"]
@@ -306,7 +373,7 @@ def test_a_suite_with_a_recording_joins_the_gate(tmp_path: Path) -> None:
     (tmp_path / "intent").mkdir()
     (tmp_path / "intent" / "case-1.json").write_text("{}", encoding="utf-8")
 
-    joined, notices = gate.plan(["intent", "judge"], tmp_path)
+    joined, notices = gate.plan({"intent": False, "judge": False}, tmp_path)
 
     assert joined == ["intent"]
     assert notices == ["judge: no recordings, not gated"]
@@ -317,7 +384,24 @@ def test_recordings_in_a_nested_folder_count(tmp_path: Path) -> None:
     nested.mkdir(parents=True)
     (nested / "x.json").write_text("{}", encoding="utf-8")
 
-    assert gate.plan(["scenarios"], tmp_path) == (["scenarios"], [])
+    assert gate.plan({"scenarios": False}, tmp_path) == (["scenarios"], [])
+
+
+def test_a_suite_that_needs_the_eval_database_is_never_added_even_with_recordings(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "scenarios").mkdir()
+    (tmp_path / "scenarios" / "a.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "intent").mkdir()
+    (tmp_path / "intent" / "a.json").write_text("{}", encoding="utf-8")
+
+    joined, notices = gate.plan({"scenarios": True, "intent": False, "variants": True}, tmp_path)
+
+    assert joined == ["intent"]
+    assert notices == [
+        "scenarios: needs the eval database, not gated",
+        "variants: needs the eval database, not gated",
+    ]
 
 
 # --- the command ----------------------------------------------------------------------------
@@ -346,7 +430,16 @@ def test_the_gate_command_runs_the_offline_suites_and_writes_no_report(
     suites["intent"] = cli.Suite(
         name="intent", run=lambda request: _section("Intent"), live=True, needs_model=True
     )
+    suites["scenarios"] = cli.Suite(
+        name="scenarios",
+        run=lambda request: pytest.fail("a database suite must not run in the gate"),
+        live=True,
+        needs_model=True,
+        needs_database=True,
+    )
     monkeypatch.setattr(cli, "SUITES", suites)
+    (tmp_path / "cassettes" / "scenarios").mkdir(parents=True)
+    (tmp_path / "cassettes" / "scenarios" / "a.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(cli, "CASSETTES_DIR", tmp_path / "cassettes")
     monkeypatch.setattr(cli, "DEFAULT_OUT", tmp_path / "reports")
     path = _write(tmp_path / "b.json", **{CAUGHT: (9, 10), KEPT: (0, 5), ORDER: (36, 36)})
@@ -355,7 +448,9 @@ def test_the_gate_command_runs_the_offline_suites_and_writes_no_report(
 
     assert code == 0
     assert ran == [("redaction", "offline"), ("mutations", "offline"), ("invariance", "offline")]
-    assert "intent: no recordings, not gated" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "intent: no recordings, not gated" in out
+    assert "scenarios: needs the eval database, not gated" in out
     assert not (tmp_path / "reports").exists()
 
 
@@ -409,3 +504,56 @@ def test_the_recorded_baseline_holds_for_the_current_code(
 ) -> None:
     assert cli.main(["gate"]) == 0
     assert "— below" not in capsys.readouterr().out
+
+
+# --- the direction of every row of every suite ----------------------------------------------
+
+
+def test_every_registered_suite_has_the_direction_of_its_rows_written_down() -> None:
+    assert set(directions.RULES) == set(cli.SUITES)
+
+
+def _rule_cases() -> list[tuple[str, str, Better]]:
+    # Ranking invariance is held to complete, whatever its baseline says; it has tests of its own.
+    return [
+        (suite, rule, better)
+        for suite, rules in directions.RULES.items()
+        if suite != "invariance"
+        for rule, better in rules.items()
+    ]
+
+
+def _row_name(rule: str) -> str:
+    return rule.replace("*", "x")
+
+
+def _sections_for(suite: str, rule: str, better: Better, k: int, n: int) -> dict[str, Section]:
+    """The suite's section as a gate sees it: a headline row measured on nothing and, beside
+    it, the same row over every case, as the suites make them."""
+    name = _row_name(rule)
+    rows = [
+        MetricRow(name, Rate(0, 0), better=better),
+        MetricRow(f"{ALL_CASES}{name}", Rate(k, n), better=better, headline=False),
+    ]
+    return {suite: Section(title=suite, rows=rows)}
+
+
+@pytest.mark.parametrize(("suite", "rule", "better"), _rule_cases())
+def test_the_gate_fails_when_a_row_moves_the_wrong_way_and_not_when_it_moves_the_right_way(
+    suite: str, rule: str, better: Better, tmp_path: Path
+) -> None:
+    key = f"{suite}/{ALL_CASES}{_row_name(rule)}"
+    path = _write(tmp_path / "b.json", **{key: (5, 10)})
+
+    def code(k: int) -> int:
+        return gate.run(_sections_for(suite, rule, better, k, 10), path, update=False, notices=[])
+
+    if better == "none":
+        # A row that only describes the data is not held, whatever it reads.
+        assert code(0) == code(10) == 1  # the baseline names a metric that is no longer gated
+        assert gate.metrics_of(_sections_for(suite, rule, better, 3, 10)) == {}
+        return
+    worse, fine = (4, 6) if better == "higher" else (6, 4)
+    assert code(worse) == 1
+    assert code(5) == 0
+    assert code(fine) == 0

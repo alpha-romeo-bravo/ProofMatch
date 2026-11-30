@@ -17,7 +17,7 @@ cannot be used, is left out of every variant; a case with no recording fails the
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -30,7 +30,7 @@ from proofmatch_evals.claims_metric import Candidate
 from proofmatch_evals.labels import Label, LabelError
 from proofmatch_evals.labels import load as load_labels
 from proofmatch_evals.providers import ModeNotSupported, Scoped
-from proofmatch_evals.report import MetricRow, Section, ShownSentence
+from proofmatch_evals.report import Keep, MetricRow, Section, ShownSentence, rows_for
 from proofmatch_evals.stack import Exchange, RunOutcome
 from proofmatch_evals.stats import Rate
 from proofmatch_evals.suites import scenarios
@@ -61,6 +61,7 @@ SENTENCE_ROW: Final = "shown sentences unsupported"
 
 _AUTOMATIC: Final = "automatic"
 _LABELLED: Final = "human labels where given, else automatic"
+_UNUSABLE: Final = "unusable answers"
 _MAX_NAMED: Final = 8
 #: The call that writes the naive sentences, and the judge calls that check them.
 _NAIVE_CALLS: Final = 1
@@ -103,6 +104,9 @@ class _Case:
     #: The candidates of each variant; a variant is missing when it could not be made.
     candidates: dict[str, list[Candidate]] = field(default_factory=dict)
     left_out: str | None = None
+    #: Whether the run, the naive call or a judgment of its sentences gave an answer that could
+    #: not be used.
+    unusable: bool = False
 
 
 def _names(harness: Harness, exchange: Exchange, capture: Capture) -> tuple[list[str], list[str]]:
@@ -245,7 +249,11 @@ async def measure(
         provider.enter(item.case_id)
         log.clear()
         exchange = await harness.exchange(item.message, item.answers)
-        entry = _Case(item.case_id, exchange.outcome)
+        entry = _Case(
+            item.case_id,
+            exchange.outcome,
+            unusable=bool(scenarios.UNUSABLE_REASONS & set(exchange.outcome.degraded_reasons)),
+        )
         cases.append(entry)
         capture = log.last
         if provider.missed(item.case_id):
@@ -259,11 +267,15 @@ async def measure(
             continue
         names = _names(harness, exchange, capture)
         views = naive.offer_views(capture, partners=names[0], products=names[1])
+        unjudged_before = calls.unjudged
         written = await _write_naive(llm, capture, views, models, calls)
         if provider.missed(item.case_id):
             continue
+        if calls.unjudged > unjudged_before:
+            entry.unusable = True
         if written is None:
             entry.left_out = "naive variant: no usable answer"
+            entry.unusable = True
             continue
         entry.candidates = {
             NAIVE: _candidates(item.case_id, NAIVE, written, capture),
@@ -312,15 +324,14 @@ def _section(
     basis = _LABELLED if human else _AUTOMATIC
 
     passes: dict[str, list[bool]] = {variant: [] for variant in VARIANTS}
-    rows: list[MetricRow] = []
     reasons: list[str] = []
-    unsupported_counts: dict[str, tuple[int, int]] = {}
+    #: For each compared scenario and variant: the sentences it shows and how many are unsupported.
+    shown_bad: dict[tuple[str, str], tuple[int, int]] = {}
     for variant in VARIANTS:
-        bad = sentences = 0
         for case in compared:
             flagged = False
+            bad = 0
             for candidate in case.candidates[variant]:
-                sentences += 1
                 unsupported, by_person = claims_metric.is_unsupported(candidate, label_of)
                 if unsupported:
                     bad += 1
@@ -329,19 +340,34 @@ def _section(
                     if not by_person and reason is not None:
                         reasons.append(f"{candidate.case_id} {variant} {candidate.offer}: {reason}")
             passes[variant].append(not flagged)
-        unsupported_counts[variant] = (bad, sentences)
-    for variant in VARIANTS:
-        rows.append(
+            shown_bad[(case.case_id, variant)] = (len(case.candidates[variant]), bad)
+
+    def rows(keep: Keep) -> list[MetricRow]:
+        found: list[MetricRow] = []
+        scored = [case for case in compared if keep(case.case_id)]
+        for variant in VARIANTS:
+            clean = sum(shown_bad[(case.case_id, variant)][1] == 0 for case in scored)
+            found.append(
+                MetricRow(f"{SCENARIO_ROW}: {variant}", Rate(clean, len(scored)), better="higher")
+            )
+        for variant in VARIANTS:
+            sentences = sum(shown_bad[(case.case_id, variant)][0] for case in scored)
+            bad = sum(shown_bad[(case.case_id, variant)][1] for case in scored)
+            found.append(
+                MetricRow(f"{SENTENCE_ROW}: {variant}", Rate(bad, sentences), better="lower")
+            )
+        tried = [case for case in cases if not provider.missed(case.case_id) and keep(case.case_id)]
+        found.append(
             MetricRow(
-                f"{SCENARIO_ROW}: {variant} ({basis})",
-                Rate(sum(passes[variant]), len(passes[variant])),
+                _UNUSABLE,
+                Rate(sum(case.unusable for case in tried), len(tried)),
+                better="lower",
             )
         )
-    for variant in VARIANTS:
-        bad, sentences = unsupported_counts[variant]
-        rows.append(MetricRow(f"{SENTENCE_ROW}: {variant} ({basis})", Rate(bad, sentences)))
+        return found
 
     notes = [
+        f"Sentences are checked by: {basis}. The rows are named the same whichever it is.",
         "A scenario passes for a variant when none of the sentences it shows for the scenario "
         "is unsupported. A sentence is unsupported when the code checks of the verifier would "
         "have blocked it, when it holds a number that is not among its offer's figures or "
@@ -356,7 +382,11 @@ def _section(
         "of the same scenario and make no further calls; the judge verdicts of grounded are the "
         "ones of that run.",
     ]
-    notes += _comparisons(passes, len(compared))
+    if human:
+        by = sorted({item.labelled_by for item in labels if item.identity in shown_ids})
+        notes.append(f"human labels given by: {', '.join(by)}")
+    reviewed = {case.id for case in dataset.cases if case.reviewed_by}
+    notes += _comparisons(passes, [case.case_id for case in compared], reviewed)
     notes += _named(reasons, "unsupported sentence")
     if calls.unjudged:
         notes.append(
@@ -393,7 +423,7 @@ def _section(
     ]
     return Section(
         title=TITLE,
-        rows=rows,
+        rows=rows_for([dataset], rows),
         notes=notes,
         failures=failures,
         datasets=[dataset],
@@ -403,17 +433,35 @@ def _section(
     )
 
 
-def _comparisons(passes: Mapping[str, Sequence[bool]], count: int) -> list[str]:
-    if count == 0:
+def _comparisons(
+    passes: Mapping[str, Sequence[bool]], case_ids: Sequence[str], reviewed: Collection[str]
+) -> list[str]:
+    """The paired comparisons: first over the reviewed scenarios, then over all of them."""
+    if not case_ids:
         return ["no scenario could be compared across the variants"]
     notes: list[str] = []
     for first in (NAIVE, GROUNDED):
-        paired = claims_metric.compare(passes[first], passes[VERIFIED])
-        notes.append(
-            f"{first} vs {VERIFIED}: McNemar exact p {paired.p_value:.4f} over {count} "
-            f"scenarios; b = {paired.first_only} pass only for {first}, "
-            f"c = {paired.second_only} pass only for {VERIFIED}"
-        )
+        for label, kept in (("reviewed cases: ", reviewed), ("", None)):
+            positions = [i for i, case_id in enumerate(case_ids) if kept is None or case_id in kept]
+            if not positions:
+                notes.append(f"{label}{first} vs {VERIFIED}: not measured, no scenario is reviewed")
+                continue
+            paired = claims_metric.compare(
+                [passes[first][i] for i in positions], [passes[VERIFIED][i] for i in positions]
+            )
+            gap = ""
+            if paired.difference is not None and paired.interval is not None:
+                gap = (
+                    f"; pass rate difference {paired.difference * 100:+.1f} points "
+                    f"(95% interval {paired.interval.low * 100:+.1f} to "
+                    f"{paired.interval.high * 100:+.1f})"
+                )
+            scope = " (all cases, reviewed or not)" if kept is None else ""
+            notes.append(
+                f"{label}{first} vs {VERIFIED}: McNemar exact p {paired.p_value:.4f} over "
+                f"{len(positions)} scenarios{scope}; b = {paired.first_only} pass only for "
+                f"{first}, c = {paired.second_only} pass only for {VERIFIED}{gap}"
+            )
     return notes
 
 
@@ -430,7 +478,10 @@ async def _measure_in_stack(
 ) -> Section:
     log = CaptureLog()
     async with stack.open(
-        request.mode, cassettes=request.cassettes_dir / scenarios.NAME, explainer=capturing(log)
+        request.mode,
+        cassettes=request.cassettes_dir / scenarios.NAME,
+        explainer=capturing(log),
+        budget=request.budget,
     ) as eval_stack:
         ids = providers.model_ids()
         return await measure(

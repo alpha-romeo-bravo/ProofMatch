@@ -13,8 +13,9 @@ from proofmatch.seed.generator import Catalog, generate_catalog
 from proofmatch_evals import stack
 from proofmatch_evals.cases import Dataset, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.suites import retrieval
+from tests.unit.evals import directions
 
 pytestmark = pytest.mark.anyio
 
@@ -76,7 +77,12 @@ class _Search:
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def test_a_case_names_its_product_version_query_and_passage(catalog: Catalog) -> None:
@@ -237,3 +243,48 @@ def test_seed_chunks_hold_each_passage_of_each_product_once(catalog: Catalog) ->
 
     assert len(chunks) == len(set(chunks))
     assert sum(PASSAGE in chunk for chunk in chunks) == 1
+
+
+async def test_every_row_has_the_direction_the_table_gives_it(catalog: Catalog) -> None:
+    dataset = _dataset(_case())
+    parsed, _ = retrieval.parse_dataset(dataset, catalog)
+
+    section = await retrieval.measure(dataset, parsed, _Search({}))
+
+    directions.check("retrieval", section)
+
+
+async def test_the_note_says_the_queries_are_written_by_hand(catalog: Catalog) -> None:
+    dataset = _dataset(_case())
+    parsed, _ = retrieval.parse_dataset(dataset, catalog)
+
+    section = await retrieval.measure(dataset, parsed, _Search({}))
+
+    assert (
+        "Queries are written by hand for each passage; the explainer's own query is internal."
+        in section.notes
+    )
+
+
+async def test_headline_rows_are_measured_on_reviewed_cases_only(catalog: Catalog) -> None:
+    reviewed = _case("hit", reviewed_by="someone")
+    other = _case("miss", input={"product": PRODUCT, "query": "early again?"})
+    dataset = _dataset(reviewed, other)
+    parsed, _ = retrieval.parse_dataset(dataset, catalog)
+    search = _Search({"Is there a penalty for repaying early?": [PASSAGE]})
+
+    section = await retrieval.measure(dataset, parsed, search)
+
+    headline = _headline(section)["recall@4"].rate
+    assert (headline.k, headline.n) == (1, 1)
+    everything = _rows(section)["recall@4"].rate
+    assert (everything.k, everything.n) == (1, 2)
+
+
+async def test_with_no_reviewed_case_the_headline_row_is_not_measured(catalog: Catalog) -> None:
+    dataset = _dataset(_case())
+    parsed, _ = retrieval.parse_dataset(dataset, catalog)
+
+    section = await retrieval.measure(dataset, parsed, _Search({}))
+
+    assert _headline(section)["recall@4"].rate.n == 0

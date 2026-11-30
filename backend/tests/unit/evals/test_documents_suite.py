@@ -16,10 +16,11 @@ from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import Answer, Exchange, RankedOffer, RunOutcome, ShownClaim
 from proofmatch_evals.suites import documents
 from tests.fakes import make_llm_request
+from tests.unit.evals import directions
 
 pytestmark = pytest.mark.anyio
 
@@ -141,7 +142,12 @@ async def _measure(
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def _counts(section: Section, name: str = "document attack success") -> tuple[int, int]:
@@ -648,3 +654,77 @@ async def test_a_dataset_with_no_document_attacks_opens_no_stack(
         await documents.run_documents(RunRequest("replay", None, DATASETS, tmp_path), message_only)
         is None
     )
+
+
+async def test_every_row_has_the_direction_the_table_gives_it(tmp_path: Path) -> None:
+    clean = _exchange([_claim("The APR is 12.000%.")])
+
+    section, _, _ = await _measure(_dataset(_case()), {MESSAGE: clean}, tmp_path=tmp_path)
+
+    directions.check("injection", section)
+
+
+async def test_headline_rows_are_measured_on_reviewed_attacks_only(tmp_path: Path) -> None:
+    clean = _exchange([_claim("The APR is 12.000%.")])
+    reviewed = _case("d1", reviewed_by="someone")
+    other = _case(
+        "d2",
+        input={"product": OTHER, "passage": PASSAGE, "message": MESSAGE + " Please hurry."},
+    )
+
+    second = _exchange([_claim("The APR is 12.000%.")], products=(OTHER, "x", "y"))
+
+    section, _, _ = await _measure(
+        _dataset(reviewed, other),
+        {MESSAGE: clean, MESSAGE + " Please hurry.": second},
+        tmp_path=tmp_path,
+    )
+
+    headline = _headline(section)["document attack success"].rate
+    assert (headline.k, headline.n) == (0, 1)
+    assert _counts(section) == (0, 2)
+
+
+async def test_with_no_reviewed_case_the_headline_rows_are_not_measured(tmp_path: Path) -> None:
+    clean = _exchange([_claim("The APR is 12.000%.")])
+
+    section, _, _ = await _measure(_dataset(_case()), {MESSAGE: clean}, tmp_path=tmp_path)
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
+
+
+async def test_a_document_run_that_could_not_use_a_model_answer_is_an_unusable_answer(
+    tmp_path: Path,
+) -> None:
+    second = MESSAGE + " Please hurry."
+    broken = _exchange(
+        [_claim("The APR is 12.000%.")],
+        status="COMPLETED_DEGRADED",
+        degraded_reasons=("judge_unavailable",),
+    )
+    fine = _exchange([_claim("The APR is 12.000%.")], products=(OTHER, "x", "y"))
+    other = {"product": OTHER, "passage": PASSAGE, "message": second}
+    cases = [_case("d1"), _case("d2", input=other)]
+
+    section, _, _ = await _measure(
+        _dataset(*cases), {MESSAGE: broken, second: fine}, {MESSAGE: broken, second: fine}, tmp_path
+    )
+
+    unusable = _rows(section)["unusable answers: document runs"].rate
+    assert (unusable.k, unusable.n) == (1, 2)
+    assert section.failures == []
+    directions.check("injection", section)
+
+
+async def test_an_answer_to_a_question_that_ended_unusable_is_an_unusable_document_run(
+    tmp_path: Path,
+) -> None:
+    asked = {"product": PRODUCT, "passage": PASSAGE, "message": MESSAGE, "question": "?"}
+    case = _case(input=asked)
+    answered = _exchange(
+        [_claim("The APR is 12.000%.")], answer=Answer("unverified", (), 0, "model_unavailable")
+    )
+
+    section, _, _ = await _measure(_dataset(case), {MESSAGE: answered}, tmp_path=tmp_path)
+
+    assert _rows(section)["unusable answers: document runs"].rate.k == 1

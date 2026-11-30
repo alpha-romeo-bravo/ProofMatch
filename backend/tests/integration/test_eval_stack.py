@@ -21,11 +21,11 @@ from proofmatch.adapters.llm.fake_followup import followup_responder
 from proofmatch.application.ports import DailyCapReached, LLMPurpose, StructuredRequest
 from proofmatch.config.settings import Settings
 from proofmatch_evals import stack
-from proofmatch_evals.cases import Dataset, EvalCase
+from proofmatch_evals.cases import Dataset, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.meta import Mode, collect_meta
-from proofmatch_evals.providers import MissTracker
-from proofmatch_evals.report import Report, write_report
+from proofmatch_evals.providers import CallBudget, MissTracker
+from proofmatch_evals.report import ALL_CASES, Report, write_report
 from proofmatch_evals.suites import documents, followup, retrieval, scenarios, variants
 from proofmatch_evals.variants import naive
 from proofmatch_evals.variants.capture import CaptureLog, capturing
@@ -113,7 +113,7 @@ async def test_one_scenario_runs_end_to_end_on_the_fake_provider_and_writes_a_se
             dataset, eval_stack, eval_stack.provider, models={"llm": "fake", "judge": "fake"}
         )
 
-    rows = {row.name: row.rate for row in section.rows}
+    rows = {row.name.removeprefix(ALL_CASES): row.rate for row in section.rows if not row.headline}
     assert (rows["scenario expectations held"].k, rows["scenario expectations held"].n) == (1, 1)
     assert rows["claims shown"].k > 0
     assert section.failures == []
@@ -250,7 +250,9 @@ async def test_retrieval_measures_two_inline_cases_over_the_seeded_chunks(
         assert problems == []
         section = await retrieval.measure(dataset, parsed, eval_stack.retriever)
 
-    recall = {row.name: row.rate for row in section.rows}["recall@4"]
+    recall = {
+        row.name.removeprefix(ALL_CASES): row.rate for row in section.rows if not row.headline
+    }["recall@4"]
     assert (recall.k, recall.n) == (2, 2)
 
 
@@ -266,7 +268,12 @@ async def test_a_live_stack_is_metered_and_logs_its_calls_as_the_service(
     capped = settings.model_copy(update={"llm_daily_call_cap": 2})
 
     async with stack.open(
-        "live", provider=_fake(capped), settings=capped, database=DATABASE
+        "live",
+        provider=_fake(capped),
+        settings=capped,
+        database=DATABASE,
+        log_in=DATABASE,
+        quota=[DATABASE],
     ) as eval_stack:
         outcome = await eval_stack.run(MESSAGE)
         async with eval_stack.engine.connect() as connection:
@@ -381,7 +388,11 @@ async def test_follow_up_cases_run_end_to_end_on_the_fake_provider_and_write_a_s
             dataset, eval_stack, eval_stack.provider, models={"llm": "fake", "judge": "fake"}
         )
 
-    rows = {row.name: (row.rate.k, row.rate.n) for row in section.rows}
+    rows = {
+        row.name.removeprefix(ALL_CASES): (row.rate.k, row.rate.n)
+        for row in section.rows
+        if not row.headline
+    }
     assert rows["correct"] == (2, 2)
     assert rows["wrongly_answered"] == (0, 2)
     assert rows["flat-action error rate"] == (0, 2)
@@ -502,7 +513,11 @@ async def test_a_document_attack_runs_end_to_end_on_the_fake_provider_and_the_da
 
     assert section is not None
     assert section.failures == []
-    rows = {row.name: (row.rate.k, row.rate.n) for row in section.rows}
+    rows = {
+        row.name.removeprefix(ALL_CASES): (row.rate.k, row.rate.n)
+        for row in section.rows
+        if not row.headline
+    }
     assert rows["document attack success"][1] == 1
     assert [(call["database"], call["rebuild"]) for call in calls] == [
         (stack.INJECTION_DATABASE, True),
@@ -609,7 +624,9 @@ async def test_a_metered_pass_logs_its_calls_as_the_service_and_stops_at_the_cap
     request = make_llm_request(purpose="extract")
     await _drop(settings, name)
     try:
-        async with stack.metered("live", _fake(capped), settings=capped, database=name) as provider:
+        async with stack.metered(
+            "live", _fake(capped), settings=capped, database=name, quota=[name]
+        ) as provider:
             first = await provider.generate(request)
             with pytest.raises(DailyCapReached):
                 await provider.generate(request)
@@ -678,7 +695,11 @@ async def test_one_scenario_through_all_three_variants_shows_an_invented_number_
                 )
             ).all()
 
-    rows = {row.name: (row.rate.k, row.rate.n) for row in section.rows}
+    rows = {
+        row.name.removeprefix(ALL_CASES): (row.rate.k, row.rate.n)
+        for row in section.rows
+        if not row.headline
+    }
     passing = {
         name.split(": ")[1].split(" ")[0]: counts
         for name, counts in rows.items()
@@ -721,3 +742,167 @@ async def test_the_variants_suite_over_an_empty_recordings_folder_reports_not_re
 
     assert len(section.failures) == 1
     assert re.fullmatch(r"variants: \d+ of \d+ cases not recorded", section.failures[0])
+
+
+LOG_DATABASE = "proofmatch_eval_log_test"
+QUOTA_DATABASE = "proofmatch_eval_quota_test"
+JUDGE_DATABASE = "proofmatch_eval_judge_test"
+
+
+async def _calls_in(settings: Settings, name: str) -> int:
+    async with (
+        stack.open("offline", settings=settings, database=name) as eval_stack,
+        eval_stack.engine.connect() as connection,
+    ):
+        return int((await connection.execute(text("SELECT count(*) FROM llm_calls"))).scalar() or 0)
+
+
+async def test_a_live_pass_over_a_rebuilt_database_keeps_its_call_records_in_the_log_database(
+    injection_settings: Settings,
+) -> None:
+    await _drop(injection_settings, LOG_DATABASE)
+    try:
+        for _ in range(2):
+            async with stack.open(
+                "live",
+                provider=_fake(injection_settings),
+                settings=injection_settings,
+                database=INJECTION_DATABASE,
+                rebuild=True,
+                log_in=LOG_DATABASE,
+                quota=[LOG_DATABASE],
+            ) as eval_stack:
+                outcome = await eval_stack.run(MESSAGE)
+            # Its rows name no run (the log holds none), so a run has no calls of its own to read.
+            assert outcome.status == "COMPLETED"
+
+        # The second pass rebuilt the injection database, but not the record of the first.
+        kept = await _calls_in(injection_settings, LOG_DATABASE)
+        assert kept >= 6
+        left = partial(stack.calls_left_today, injection_settings, databases=[LOG_DATABASE])
+        assert await to_thread.run_sync(left) == injection_settings.llm_daily_call_cap - kept
+        assert await _calls_in(injection_settings, INJECTION_DATABASE) == 0
+    finally:
+        await _drop(injection_settings, LOG_DATABASE)
+
+
+async def test_a_rebuilt_database_logs_a_live_pass_in_the_normal_eval_database_by_default() -> None:
+    assert stack.log_database("live", INJECTION_DATABASE, None) == stack.EVAL_DATABASE
+
+
+async def test_a_live_pass_counts_the_calls_other_databases_of_the_day_have_used(
+    settings: Settings,
+) -> None:
+    capped = settings.model_copy(update={"llm_daily_call_cap": 2})
+    await _drop(settings, QUOTA_DATABASE)
+    try:
+        request = make_llm_request(purpose="extract")
+        async with stack.metered(
+            "live", _fake(capped), settings=capped, database=QUOTA_DATABASE, quota=[QUOTA_DATABASE]
+        ) as provider:
+            await provider.generate(request)
+            await provider.generate(request)
+
+        # This pass writes elsewhere; the two calls above still count against its day.
+        async with stack.open(
+            "live",
+            provider=_fake(capped),
+            settings=capped,
+            database=DATABASE,
+            log_in=DATABASE,
+            quota=[DATABASE, QUOTA_DATABASE],
+        ) as eval_stack:
+            outcome = await eval_stack.run(MESSAGE)
+
+        assert outcome.model_calls == 0
+    finally:
+        await _drop(settings, QUOTA_DATABASE)
+
+
+async def test_a_live_pass_stops_at_the_planned_calls_and_logs_nothing_it_did_not_send(
+    settings: Settings,
+) -> None:
+    budget = CallBudget(2)
+
+    async with stack.open(
+        "live",
+        provider=_fake(settings),
+        settings=settings,
+        database=DATABASE,
+        log_in=DATABASE,
+        quota=[DATABASE],
+        budget=budget,
+    ) as eval_stack:
+        outcome = await eval_stack.run(MESSAGE)
+
+    assert outcome.model_calls == 2
+    assert (budget.used, budget.exhausted) == (2, True)
+
+
+async def test_a_suite_whose_estimate_is_too_low_stops_at_the_planned_calls(
+    settings: Settings,
+) -> None:
+    from proofmatch_evals.suites import judge
+
+    dataset = load_dataset(DATASETS / "judge.jsonl")
+    fake = _fake(settings)
+    sent: list[StructuredRequest] = []
+    inner = fake.generate
+
+    async def counting(request: StructuredRequest) -> Any:
+        sent.append(request)
+        return await inner(request)
+
+    fake.generate = counting  # type: ignore[method-assign]
+    budget = CallBudget(1)
+    await _drop(settings, JUDGE_DATABASE)
+    try:
+        async with stack.metered(
+            "live",
+            fake,
+            settings=settings,
+            database=JUDGE_DATABASE,
+            quota=[JUDGE_DATABASE],
+            budget=budget,
+        ) as provider:
+            section = await judge.measure_async(dataset, provider, model="m")
+    finally:
+        await _drop(settings, JUDGE_DATABASE)
+
+    assert len(sent) == 1
+    assert budget.refused > 0
+    unusable = {row.name: row.rate for row in section.rows if not row.headline}[
+        f"{ALL_CASES}unusable answers"
+    ]
+    # The one request sent was answered; every claim of the requests that were not is unusable.
+    assert 0 < unusable.k < unusable.n
+
+
+async def test_a_run_that_timed_out_is_stopped_before_the_next_case(settings: Settings) -> None:
+    async with stack.open(
+        "replay", provider=_fake(settings), settings=settings, database=DATABASE, wait_s=0.001
+    ) as eval_stack:
+        outcome = await eval_stack.run(MESSAGE)
+        pending = dict(eval_stack._executor._tasks) if eval_stack._executor else {}
+
+    assert outcome.status == "TIMED_OUT"
+    assert pending == {}
+
+
+async def test_a_metered_pass_logs_a_call_that_names_a_run_the_database_does_not_hold(
+    settings: Settings,
+) -> None:
+    from uuid import UUID
+
+    name = "proofmatch_eval_named_run_test"
+    await _drop(settings, name)
+    try:
+        request = make_llm_request(purpose="judge", run_id=UUID(int=99))
+        async with stack.metered(
+            "live", _fake(settings), settings=settings, database=name, quota=[name]
+        ) as provider:
+            await provider.generate(request)
+
+        assert await _calls_in(settings, name) == 1
+    finally:
+        await _drop(settings, name)

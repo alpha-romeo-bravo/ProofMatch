@@ -163,3 +163,22 @@ def test_the_note_about_the_judge_is_the_agreed_text() -> None:
         "The automatic check uses the same judge that releases variant C's claims, so it "
         "cannot find C's misses; only human labels can."
     )
+
+
+def test_a_paired_comparison_gives_the_difference_with_its_interval() -> None:
+    first = [True, True, True, False, True]
+    second = [True, False, False, False, False]
+
+    paired = claims_metric.compare(first, second)
+
+    assert paired.difference == pytest.approx(0.6)
+    assert paired.interval is not None
+    assert paired.difference is not None
+    assert paired.interval.low < paired.difference < paired.interval.high
+
+
+def test_a_paired_comparison_of_nothing_has_no_difference() -> None:
+    paired = claims_metric.compare([], [])
+
+    assert paired.difference is None
+    assert paired.interval is None

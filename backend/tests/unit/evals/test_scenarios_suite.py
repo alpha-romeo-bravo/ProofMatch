@@ -13,10 +13,11 @@ from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import RunOutcome
 from proofmatch_evals.suites import scenarios
 from tests.fakes import make_llm_request
+from tests.unit.evals import directions
 
 pytestmark = pytest.mark.anyio
 
@@ -82,7 +83,12 @@ def _tracker(tmp_path: Path) -> MissTracker:
 
 
 def _rows(section: Section) -> dict[str, MetricRow]:
-    return {row.name: row for row in section.rows}
+    """The rows over every case, by the name the suite gives them."""
+    return {row.name.removeprefix(ALL_CASES): row for row in section.rows if not row.headline}
+
+
+def _headline(section: Section) -> dict[str, MetricRow]:
+    return {row.name: row for row in section.rows if row.headline}
 
 
 def _counts(section: Section, name: str) -> tuple[int, int]:
@@ -390,15 +396,16 @@ def test_the_shipped_dataset_has_enough_cases_of_every_kind() -> None:
     assert len({case.message for case in parsed}) == len(parsed)
 
 
-def test_the_estimate_counts_the_calls_a_run_may_make() -> None:
+def test_the_estimate_counts_every_case_as_a_run_that_finds_offers() -> None:
     dataset = load_dataset(DATASETS / "scenarios.jsonl")
     parsed = [scenarios.parse_case(case) for case in dataset.cases]
-    matched = sum(not case.no_match for case in parsed)
 
     estimate = scenarios.estimate(DATASETS)
 
-    # One extraction for each message; a match adds one explanation and up to three judgments.
-    assert estimate == len(parsed) + 4 * matched
+    # A message the case expects no match for may still be read as one that matches: each case
+    # may make an extraction, an explanation and up to three judgments.
+    assert any(case.no_match for case in parsed)
+    assert estimate == len(parsed) * (1 + 4)
 
 
 def test_an_estimate_over_a_broken_dataset_raises_its_error(tmp_path: Path) -> None:
@@ -446,3 +453,63 @@ async def test_the_section_says_the_expectations_are_not_model_accuracy(tmp_path
 
 def test_a_matched_run_may_make_as_many_calls_as_the_estimate_counts_for_it() -> None:
     assert scenarios.MATCHED_RUN_CALLS == 5
+
+
+async def test_every_row_has_the_direction_the_table_gives_it(tmp_path: Path) -> None:
+    section = await _measure(
+        _dataset(_case()), _Runner({MESSAGE: _outcome(blocked={"not_grounded": 1})}), tmp_path
+    )
+
+    directions.check("scenarios", section)
+
+
+async def test_headline_rows_are_measured_on_reviewed_cases_only(tmp_path: Path) -> None:
+    other = "I need $9,000 for a roof. I make $5,000 a month, I am employed, Texas."
+    reviewed = _case("s1", reviewed_by="someone")
+    runner = _Runner({MESSAGE: _outcome(), other: _outcome(status="FAILED")})
+
+    section = await _measure(
+        _dataset(reviewed, _case("s2", input={"message": other})), runner, tmp_path
+    )
+
+    headline = _headline(section)["scenario expectations held"].rate
+    assert (headline.k, headline.n) == (1, 1)
+    assert _counts(section, "scenario expectations held") == (1, 2)
+
+
+async def test_with_no_reviewed_case_the_headline_rows_are_not_measured(tmp_path: Path) -> None:
+    section = await _measure(_dataset(_case()), _Runner({MESSAGE: _outcome()}), tmp_path)
+
+    assert all(row.rate.n == 0 for row in _headline(section).values())
+
+
+async def test_the_servers_own_fact_claims_are_not_counted_among_claims_shown_or_blocked(
+    tmp_path: Path,
+) -> None:
+    outcome = _outcome(shown=10, fact_claims=4, blocked={"not_grounded": 2})
+
+    section = await _measure(_dataset(_case()), _Runner({MESSAGE: outcome}), tmp_path)
+
+    assert _counts(section, "claims shown") == (6, 8)
+    assert _counts(section, "claims blocked: not_grounded") == (2, 8)
+    assert any("fact claims" in note and "not counted" in note for note in section.notes)
+
+
+async def test_a_run_that_could_not_use_a_model_answer_is_an_unusable_answer(
+    tmp_path: Path,
+) -> None:
+    other = "I need $9,000 for a roof. I make $5,000 a month, I am employed, Texas."
+    runner = _Runner(
+        {
+            MESSAGE: _outcome(status="COMPLETED_DEGRADED", degraded_reasons=("model_unavailable",)),
+            other: _outcome(status="COMPLETED_DEGRADED", degraded_reasons=("partner_unavailable",)),
+        }
+    )
+
+    section = await _measure(
+        _dataset(_case("s1"), _case("s2", input={"message": other})), runner, tmp_path
+    )
+
+    assert _counts(section, "unusable answers") == (1, 2)
+    assert _counts(section, "runs degraded") == (2, 2)
+    assert section.failures == []

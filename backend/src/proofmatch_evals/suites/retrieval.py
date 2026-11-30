@@ -18,7 +18,7 @@ from proofmatch.domain.chunking import chunk_document
 from proofmatch.seed.generator import Catalog, generate_catalog
 from proofmatch_evals import stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
 
 if TYPE_CHECKING:
@@ -100,20 +100,28 @@ def parse_dataset(dataset: Dataset, catalog: Catalog) -> tuple[list[ParsedCase],
 
 async def measure(dataset: Dataset, cases: Sequence[ParsedCase], search: Search) -> Section:
     """Ask each question and count the cases whose passage is among the first ``K`` hits."""
-    found = 0
+    found: dict[str, bool] = {}
     missed: list[str] = []
     words_alone = 0
     for case in cases:
         result = await search.search(case.product_version_id, case.query, k=K)
         words_alone += result.degraded is not None
-        if any(case.passage in hit.content for hit in result.hits):
-            found += 1
-        else:
+        found[case.case_id] = any(case.passage in hit.content for hit in result.hits)
+        if not found[case.case_id]:
             missed.append(case.case_id)
+
+    def rows(keep: Keep) -> list[MetricRow]:
+        kept = [case_id for case_id in found if keep(case_id)]
+        return [
+            MetricRow(
+                _RECALL, Rate(sum(found[case_id] for case_id in kept), len(kept)), better="higher"
+            )
+        ]
 
     notes = [
         "A case is found when its passage is in the text of one of the first four hits; "
-        "the search is the one the explainer uses."
+        "the search is the one the explainer uses.",
+        "Queries are written by hand for each passage; the explainer's own query is internal.",
     ]
     if words_alone:
         notes.append(
@@ -126,7 +134,7 @@ async def measure(dataset: Dataset, cases: Sequence[ParsedCase], search: Search)
         notes.append(f"missed: {len(missed) - len(shown)} more cases not named")
     return Section(
         title=TITLE,
-        rows=[MetricRow(_RECALL, Rate(found, len(cases)))],
+        rows=rows_for([dataset], rows),
         notes=notes,
         datasets=[dataset],
         unreviewed=any(not case.reviewed_by for case in dataset.cases),

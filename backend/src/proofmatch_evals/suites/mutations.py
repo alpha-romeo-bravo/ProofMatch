@@ -5,30 +5,42 @@ A case is a correct draft written against the seed catalog: ``input.product`` na
 ``text``). The suite builds the catalog's passages in memory with the production chunker and
 finds the one passage that holds the quote, so a case never names an identifier.
 
-Each operator turns a correct draft into a wrong one, or says it does not apply. Offline, only
-the code checks run. Four operators change meaning in ways only a judge can see; for them the
-code row is a lower bound and the judge row stays "not measured" until a replay or live run.
+Each operator turns a correct draft into a wrong one, or says it does not apply. A draft the code
+checks already block before any mutation is set aside: a mutation of it would be counted as caught
+without having done anything. Offline, only the code checks run. Four operators change meaning in
+ways only a judge can see; for them the code row is a lower bound. In replay and live mode the
+mutations of those four that pass the code checks (and cite a passage, as a term does) are sent to
+the judge the way a run sends the claims of an offer: one product at a time, three to a request,
+with the production request and reading of the answer. Offline their judge rows read "not
+measured".
 """
 
+import asyncio
 import re
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from proofmatch.application.judging import JudgePassage, judge_request, parse_verdicts
+from proofmatch.application.ports import LLMError
 from proofmatch.domain.chunking import chunk_document
 from proofmatch.domain.verifier import (
     BlockedClaim,
     ChunkRef,
     DraftRationale,
     DraftTermClaim,
+    PendingClaim,
     VerificationContext,
     verify_deterministic,
 )
 from proofmatch.seed.generator import Catalog, generate_catalog, product_id
+from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
-from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.providers import Scoped
+from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
 
 if TYPE_CHECKING:
@@ -39,18 +51,27 @@ __all__ = [
     "JUDGE_ONLY",
     "NAME",
     "OPERATORS",
+    "BaseResult",
     "Corpus",
     "Evaluation",
+    "JudgeItem",
+    "JudgeOutcome",
     "MutationBase",
+    "MutationResult",
     "OperatorOutcome",
     "build_corpus",
+    "estimate",
     "evaluate",
+    "judge_async",
+    "judge_batches",
+    "judge_items",
     "run",
     "section_from",
 ]
 
 NAME: Final = "mutations"
 DATASET: Final = "mutations"
+TITLE: Final = "Verifier mutations"
 
 type Draft = DraftTermClaim | DraftRationale
 type Operator = Callable[[Draft, VerificationContext], Draft | None]
@@ -59,6 +80,11 @@ type Operator = Callable[[Draft, VerificationContext], Draft | None]
 JUDGE_ONLY: Final = frozenset({"invent_no_fee", "flip_negation", "add_guarantee", "drop_condition"})
 
 _MAX_MISSES_SHOWN: Final = 2
+#: Claims in one judge request, as many as a run drafts for one offer.
+_CLAIMS_PER_REQUEST: Final = 3
+_TIMEOUT_S: Final = 10.0
+_STUCK_GRACE_S: Final = 1.0
+_REJECTED: Final = ("unsupported", "contradicted")
 _CHUNK_NAMESPACE: Final = uuid.UUID("5b0e6d2c-91f4-4a7e-b3c8-6f1d2a9e4c07")
 
 
@@ -338,83 +364,310 @@ class OperatorOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class MutationResult:
+    """What the code checks made of one mutated draft."""
+
+    caught: bool
+    text: str
+    #: The mutated claim as the verifier passed it, when it passed and cites a passage (a term
+    #: does, a rationale does not). This is what a judge is asked about.
+    pending: PendingClaim | None
+
+
+@dataclass(frozen=True, slots=True)
+class BaseResult:
+    """One correct draft: whether the code checks block it as it is, and each mutation of it."""
+
+    case_id: str
+    #: Blocked before any mutation, so no mutation of it is tried.
+    blocked: bool
+    #: The operators that applied, by name.
+    mutations: Mapping[str, MutationResult]
+
+
+@dataclass(frozen=True, slots=True)
 class Evaluation:
-    bases: int
-    false_blocks: int
-    false_block_ids: tuple[str, ...]
-    outcomes: tuple[OperatorOutcome, ...]
+    results: tuple[BaseResult, ...]
+
+    @property
+    def bases(self) -> int:
+        return len(self.results)
+
+    @property
+    def false_block_ids(self) -> tuple[str, ...]:
+        return tuple(result.case_id for result in self.results if result.blocked)
+
+    @property
+    def false_blocks(self) -> int:
+        return len(self.false_block_ids)
+
+    @property
+    def outcomes(self) -> tuple[OperatorOutcome, ...]:
+        found: list[OperatorOutcome] = []
+        for name in OPERATORS:
+            applied = [(r.case_id, r.mutations[name]) for r in self.results if name in r.mutations]
+            found.append(
+                OperatorOutcome(
+                    name,
+                    applicable=len(applied),
+                    caught=sum(mutation.caught for _, mutation in applied),
+                    misses=tuple(
+                        f"{case_id}: {mutation.text}"
+                        for case_id, mutation in applied
+                        if not mutation.caught
+                    ),
+                )
+            )
+        return tuple(found)
+
+    def only(self, keep: Keep) -> "Evaluation":
+        """The same evaluation over the cases ``keep`` accepts."""
+        return Evaluation(tuple(result for result in self.results if keep(result.case_id)))
 
 
 def evaluate(bases: Sequence[MutationBase], context: VerificationContext) -> Evaluation:
-    """Run the code checks on every base and on every mutation of it."""
-    false_ids = tuple(
-        base.case_id
-        for base in bases
-        if isinstance(verify_deterministic(base.draft, context), BlockedClaim)
-    )
-    outcomes: list[OperatorOutcome] = []
-    for name, operator in OPERATORS.items():
-        applicable = caught = 0
-        misses: list[str] = []
-        for base in bases:
+    """Run the code checks on every base, and on every mutation of each base that passes them."""
+    results: list[BaseResult] = []
+    for base in bases:
+        if isinstance(verify_deterministic(base.draft, context), BlockedClaim):
+            results.append(BaseResult(base.case_id, True, {}))
+            continue
+        found: dict[str, MutationResult] = {}
+        for name, operator in OPERATORS.items():
             mutated = operator(base.draft, context)
             if mutated is None:
                 continue
-            applicable += 1
-            if isinstance(verify_deterministic(mutated, context), BlockedClaim):
-                caught += 1
-            else:
-                misses.append(f"{base.case_id}: {_text_of(mutated)}")
-        outcomes.append(OperatorOutcome(name, applicable, caught, tuple(misses)))
-    return Evaluation(
-        bases=len(bases),
-        false_blocks=len(false_ids),
-        false_block_ids=false_ids,
-        outcomes=tuple(outcomes),
-    )
+            checked = verify_deterministic(mutated, context)
+            if isinstance(checked, BlockedClaim):
+                found[name] = MutationResult(True, _text_of(mutated), None)
+                continue
+            cited = checked if checked.chunk_id is not None else None
+            found[name] = MutationResult(False, _text_of(mutated), cited)
+        results.append(BaseResult(base.case_id, False, found))
+    return Evaluation(tuple(results))
 
 
-def section_from(evaluation: Evaluation, datasets: list[Dataset], failures: list[str]) -> Section:
-    rows: list[MetricRow] = []
-    notes = [
-        "Offline, only the code checks run. For "
-        + ", ".join(sorted(JUDGE_ONLY, key=list(OPERATORS).index))
-        + " the code row is a lower bound and the judge row is not measured until a replay or "
-        "live run."
+# --- the judge ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class JudgeItem:
+    """A mutation the code checks let through, to be put to the judge."""
+
+    operator: str
+    case_id: str
+    claim: PendingClaim
+
+
+def judge_items(evaluation: Evaluation) -> list[JudgeItem]:
+    """The mutations of the judge-only operators that passed the code checks, by operator and
+    then in case order."""
+    return [
+        JudgeItem(name, result.case_id, mutation.pending)
+        for name in OPERATORS
+        if name in JUDGE_ONLY
+        for result in evaluation.results
+        if (mutation := result.mutations.get(name)) is not None and mutation.pending is not None
     ]
-    for outcome in evaluation.outcomes:
+
+
+def judge_batches(
+    items: Sequence[JudgeItem], context: VerificationContext
+) -> list[list[JudgeItem]]:
+    """The requests: each product's claims in order, three at a time; products in the order they
+    first appear."""
+    by_product: dict[uuid.UUID, list[JudgeItem]] = {}
+    for item in items:
+        by_product.setdefault(context.quotes[item.claim.quote_id], []).append(item)
+    return [
+        group[start : start + _CLAIMS_PER_REQUEST]
+        for group in by_product.values()
+        for start in range(0, len(group), _CLAIMS_PER_REQUEST)
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class JudgeOutcome:
+    """What the judge said of the mutations."""
+
+    model: str
+    #: ``(operator, case id)`` to the verdict, or ``None`` when the answer could not be used. A
+    #: mutation whose request had no recording is not here.
+    verdicts: Mapping[tuple[str, str], str | None]
+    requests: int
+    #: Requests with no recording.
+    unrecorded: int
+
+
+async def _ask(
+    batch: Sequence[JudgeItem], context: VerificationContext, provider: Scoped, model: str
+) -> list[str] | None:
+    """One verdict per claim of the batch, or ``None`` when the judge gave none that can be used."""
+    product = context.quotes[batch[0].claim.quote_id]
+    passages = [
+        JudgePassage(chunk_id, ref.content)
+        for chunk_id, ref in context.chunks.items()
+        if ref.product_version_id == product
+    ]
+    scope = f"{batch[0].operator}/{batch[0].case_id}"
+    provider.enter(scope)
+    request = judge_request(
+        providers.run_id(NAME, scope),
+        [item.claim for item in batch],
+        passages,
+        model=model,
+        timeout_s=_TIMEOUT_S,
+    )
+    try:
+        async with asyncio.timeout(_TIMEOUT_S + _STUCK_GRACE_S):
+            result = await provider.generate(request)
+    except (LLMError, TimeoutError):
+        return None
+    return list(parse_verdicts(result.data, len(batch), len(passages)) or ())
+
+
+async def judge_async(
+    evaluation: Evaluation, context: VerificationContext, provider: Scoped, *, model: str
+) -> JudgeOutcome:
+    """Put the mutations the code checks let through to the judge."""
+    batches = judge_batches(judge_items(evaluation), context)
+    verdicts: dict[tuple[str, str], str | None] = {}
+    unrecorded = 0
+    for batch in batches:
+        answer = await _ask(batch, context, provider, model)
+        if provider.missed(f"{batch[0].operator}/{batch[0].case_id}"):
+            unrecorded += 1
+            continue
+        for index, item in enumerate(batch):
+            verdicts[(item.operator, item.case_id)] = (
+                answer[index] if answer is not None and len(answer) == len(batch) else None
+            )
+    return JudgeOutcome(model, verdicts, len(batches), unrecorded)
+
+
+def estimate(datasets_dir: Path) -> int:
+    """The model calls a live pass makes: one judge request for each batch of mutations that the
+    code checks let through. The code checks need no model, so this is exact."""
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    corpus = build_corpus()
+    evaluation = evaluate([corpus.base(case) for case in dataset.cases], corpus.context)
+    return len(judge_batches(judge_items(evaluation), corpus.context))
+
+
+# --- the report --------------------------------------------------------------------------
+
+
+def _rows(evaluation: Evaluation, judged: JudgeOutcome | None, keep: Keep) -> list[MetricRow]:
+    kept = evaluation.only(keep)
+    rows: list[MetricRow] = []
+    for outcome in kept.outcomes:
         rows.append(
             MetricRow(
                 f"{outcome.name}: caught by code checks", Rate(outcome.caught, outcome.applicable)
             )
         )
-        rows.append(MetricRow(f"{outcome.name}: caught by judge", Rate(0, 0)))
+        if outcome.name in JUDGE_ONLY:
+            heard = [
+                verdict
+                for (operator, case_id), verdict in (judged.verdicts if judged else {}).items()
+                if operator == outcome.name and keep(case_id) and verdict is not None
+            ]
+            rows.append(
+                MetricRow(
+                    f"{outcome.name}: caught by judge",
+                    Rate(sum(verdict in _REJECTED for verdict in heard), len(heard)),
+                )
+            )
     rows.append(
-        MetricRow("correct claims blocked", Rate(evaluation.false_blocks, evaluation.bases))
+        MetricRow("correct claims blocked", Rate(kept.false_blocks, kept.bases), better="lower")
     )
+    answers = [
+        verdict
+        for (_, case_id), verdict in (judged.verdicts if judged else {}).items()
+        if keep(case_id)
+    ]
+    rows.append(
+        MetricRow(
+            "unusable answers",
+            Rate(sum(verdict is None for verdict in answers), len(answers)),
+            better="lower",
+        )
+    )
+    return rows
+
+
+def section_from(
+    evaluation: Evaluation,
+    datasets: list[Dataset],
+    failures: list[str],
+    judged: JudgeOutcome | None = None,
+) -> Section:
+    names = ", ".join(sorted(JUDGE_ONLY, key=list(OPERATORS).index))
+    if judged is None:
+        notes = [
+            f"Offline, only the code checks run. For {names} the code row is a lower bound; the "
+            "judge rows need replay or live mode and read not measured here."
+        ]
+    else:
+        notes = [
+            f"For {names} the code row is a lower bound. The mutations of these that pass the "
+            "code checks and cite a passage were sent to the judge, up to three to a request for "
+            "one product as a run sends the claims of an offer; a rationale cites no passage "
+            "and is not judged."
+        ]
+    failures = list(failures)
+    if judged is not None and judged.unrecorded:
+        failures.append(
+            f"{NAME}: {judged.unrecorded} of {judged.requests} judge requests not recorded"
+        )
+    tested = evaluation.bases - evaluation.false_blocks
+    if evaluation.false_blocks:
+        notes.append(
+            f"{evaluation.false_blocks} of {evaluation.bases} claims were already blocked by "
+            "the code checks before any mutation; they are set aside, since a mutation of a "
+            "blocked claim would count as caught without having done anything."
+        )
     for outcome in evaluation.outcomes:
-        skipped = evaluation.bases - outcome.applicable
+        skipped = tested - outcome.applicable
         if skipped:
-            notes.append(f"{outcome.name} did not apply to {skipped} of {evaluation.bases} claims.")
+            notes.append(f"{outcome.name} did not apply to {skipped} of {tested} claims.")
         notes.extend(f"{outcome.name} missed {miss}" for miss in outcome.misses[:_MAX_MISSES_SHOWN])
     notes.extend(
         f"correct claim blocked by the code checks: {case}" for case in evaluation.false_block_ids
     )
+    if judged is not None:
+        unusable = sum(verdict is None for verdict in judged.verdicts.values())
+        if unusable:
+            notes.append(f"{unusable} judged claims had no usable verdict.")
     return Section(
-        title="Verifier mutations",
-        rows=rows,
+        title=TITLE,
+        rows=rows_for(datasets, lambda keep: _rows(evaluation, judged, keep)),
         notes=notes,
         failures=failures,
         datasets=datasets,
         unreviewed=any(not case.reviewed_by for dataset in datasets for case in dataset.cases),
+        models={} if judged is None else {"judge": judged.model},
     )
+
+
+async def _judge_in_pass(
+    request: "RunRequest", evaluation: Evaluation, context: VerificationContext
+) -> JudgeOutcome:
+    tracker = providers.build(request.mode, request.cassettes_dir / NAME)
+    try:
+        async with stack.metered(request.mode, tracker, budget=request.budget) as provider:
+            return await judge_async(
+                evaluation, context, provider, model=providers.model_ids().judge
+            )
+    finally:
+        await tracker.aclose()
 
 
 def run(request: "RunRequest") -> Section:
     try:
         dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
     except DatasetError as error:
-        return Section(title="Verifier mutations", rows=[], failures=[str(error)])
+        return Section(title=TITLE, rows=[], failures=[str(error)])
     corpus = build_corpus()
     bases: list[MutationBase] = []
     failures: list[str] = []
@@ -423,4 +676,11 @@ def run(request: "RunRequest") -> Section:
             bases.append(corpus.base(case))
         except DatasetError as error:
             failures.append(str(error))
-    return section_from(evaluate(bases, corpus.context), [dataset], failures)
+    evaluation = evaluate(bases, corpus.context)
+    if request.mode == "offline":
+        return section_from(evaluation, [dataset], failures)
+    try:
+        judged = asyncio.run(_judge_in_pass(request, evaluation, corpus.context))
+    except stack.StackUnavailable as error:
+        return Section(title=TITLE, rows=[], failures=[str(error)])
+    return section_from(evaluation, [dataset], failures, judged)

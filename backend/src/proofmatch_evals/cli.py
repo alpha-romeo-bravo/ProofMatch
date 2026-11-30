@@ -12,7 +12,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,8 +20,8 @@ from proofmatch_evals import gate, labels
 from proofmatch_evals.cases import DatasetError
 from proofmatch_evals.labels import LABELS_PATH
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
-from proofmatch_evals.providers import ModeNotSupported
-from proofmatch_evals.report import Report, Section, write_report
+from proofmatch_evals.providers import CallBudget, ModeNotSupported
+from proofmatch_evals.report import ALL_CASES, Report, Section, write_report
 from proofmatch_evals.stack import StackUnavailable, calls_left_today
 from proofmatch_evals.suites import (
     fairness,
@@ -52,6 +52,9 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 
+#: The name of the row that counts the model's answers that could not be used.
+UNUSABLE_ROW = "unusable answers"
+_COST = "estimated cost: $0 on the free tier (no billing account is linked)"
 DATASETS_DIR = REPO_ROOT / "evals" / "datasets"
 CASSETTES_DIR = REPO_ROOT / "evals" / "cassettes"
 DEFAULT_OUT = REPO_ROOT / "evals" / "reports"
@@ -68,6 +71,8 @@ class RunRequest:
     cassettes_dir: Path
     #: The file of labels a person has given to shown sentences.
     labels_path: Path = LABELS_PATH
+    #: The model calls a live run may make, shared by every suite of the run; ``None`` otherwise.
+    budget: CallBudget | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +94,12 @@ SUITES: dict[str, Suite] = {
     suite.name: suite
     for suite in (
         Suite(redaction.NAME, redaction.run),
-        Suite(mutations.NAME, mutations.run),
+        Suite(
+            mutations.NAME,
+            mutations.run,
+            live=True,
+            estimate=mutations.estimate,
+        ),
         Suite(invariance.NAME, invariance.run),
         Suite(intent.NAME, intent.run, live=True, needs_model=True, estimate=intent.estimate),
         Suite(judge.NAME, judge.run, live=True, needs_model=True, estimate=judge.estimate),
@@ -237,7 +247,7 @@ def _import_labels(sheet: Path) -> int:
     return EXIT_OK
 
 
-def _run_suite(suite: Suite, request: RunRequest) -> Section:
+def _attempt(suite: Suite, request: RunRequest) -> Section:
     try:
         return suite.run(request)
     except ModeNotSupported as error:
@@ -249,9 +259,29 @@ def _run_suite(suite: Suite, request: RunRequest) -> Section:
         )
 
 
+def _unusable(section: Section) -> int:
+    """How many answers the section could not use: the all-cases rows that count them (a suite
+    may count more than one kind), else its own."""
+    everything = [r for r in section.rows if r.name.startswith(f"{ALL_CASES}{UNUSABLE_ROW}")]
+    own = [r for r in section.rows if r.name.startswith(UNUSABLE_ROW)]
+    return sum(row.rate.k for row in everything or own)
+
+
+def _run_suite(suite: Suite, request: RunRequest) -> Section:
+    refused_before = request.budget.refused if request.budget is not None else 0
+    section = _attempt(suite, request)
+    failures = list(section.failures)
+    if request.budget is not None and request.budget.refused > refused_before:
+        failures.append(f"{suite.name}: stopped at the planned model calls")
+    unusable = _unusable(section)
+    if request.mode == "replay" and unusable:
+        failures.append(f"{suite.name}: {unusable} unusable answers")
+    return replace(section, failures=failures) if failures != section.failures else section
+
+
 def _gate(baseline: Path, update: bool) -> int:
     """Run the offline suites, and the model suites that have recordings, against the baseline."""
-    models = [name for name, suite in SUITES.items() if suite.needs_model]
+    models = {name: suite.needs_database for name, suite in SUITES.items() if suite.needs_model}
     replayed, notices = gate.plan(models, CASSETTES_DIR)
     sections: dict[str, Section] = {}
     plan: list[tuple[str, Mode]] = [(name, "offline") for name in gate.OFFLINE_SUITES]
@@ -268,22 +298,30 @@ def _gate(baseline: Path, update: bool) -> int:
     return gate.run(sections, resolve_path(baseline), update=update, notices=notices)
 
 
-def _live_refusal(selected: Sequence[Suite], planned: int) -> str | None:
-    """Why a live pass may not start, or ``None``. It prints the number of calls it would make."""
+def _live_budget(selected: Sequence[Suite], planned: int) -> CallBudget | str:
+    """The budget of a live pass, or why it may not start. It prints the calls it would make.
+
+    The budget is the planned calls, or the calls left today when that is fewer; every provider
+    of the run draws from it.
+    """
     try:
         total = sum(suite.estimate(DATASETS_DIR) for suite in selected if suite.estimate)
     except DatasetError as error:
         return str(error)
     print(f"planned model calls: {total}")
+    print(_COST)
     if planned != total:
         return f"--planned-calls must equal the planned model calls ({total})"
     try:
         left = calls_left_today()
     except StackUnavailable as error:
         return str(error)
+    except Exception:
+        # Settings that cannot be read may name a value; only a plain line is shown.
+        return "the model calls left today could not be counted"
     if total > left:
         return f"{total} planned model calls are more than the {left} left today"
-    return None
+    return CallBudget(min(planned, left))
 
 
 def _usage_error(message: str) -> int:
@@ -311,6 +349,7 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         return _usage_error(f"unknown suite {', '.join(unknown)} (known: {known})")
 
     mode: Mode = args.mode
+    budget: CallBudget | None = None
     if args.suite:
         selected = [SUITES[name] for name in args.suite]
     else:
@@ -329,9 +368,10 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         unsupported = [suite.name for suite in selected if not suite.live]
         if unsupported:
             return _usage_error(f"these suites do not support live mode: {', '.join(unsupported)}")
-        refusal = _live_refusal(selected, args.planned_calls)
-        if refusal:
-            return _usage_error(refusal)
+        planned = _live_budget(selected, args.planned_calls)
+        if isinstance(planned, str):
+            return _usage_error(planned)
+        budget = planned
 
     request = RunRequest(
         mode=mode,
@@ -339,11 +379,12 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         datasets_dir=DATASETS_DIR,
         cassettes_dir=CASSETTES_DIR,
         labels_path=LABELS_PATH,
+        budget=budget,
     )
     sections = [_run_suite(suite, request) for suite in selected]
     datasets = [dataset for section in sections for dataset in section.datasets]
     models = {role: name for section in sections for role, name in section.models.items()}
-    report = Report(meta=collect_meta(mode, datasets, models or None), sections=sections)
+    report = Report(meta=collect_meta(mode, datasets, models), sections=sections)
     folder = write_report(report, args.out, now or datetime.now(UTC))
     print(folder)
     return EXIT_FAILED if report.failed else EXIT_OK

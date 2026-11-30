@@ -1,7 +1,8 @@
 """The labelling sheet: the sentences a report shows, for a person to judge, and the labels back.
 
 ``export`` writes the sentences of a report as a CSV with an empty ``label`` column. A person
-fills it with ``supported``, ``unsupported`` or ``contradicted`` for the sentences they judge and
+fills it with ``supported``, ``unsupported`` or ``contradicted`` for the sentences they judge, and
+puts their name in ``labelled_by`` so that a number built on human labels can say whose they are;
 ``import_`` reads it back. Labels are kept in one file, one JSON object per line, and replace the
 automatic check for the sentence they name. A sentence is named by its case, variant, offer and
 text, so a label for a sentence that a run does not show is not applied.
@@ -33,10 +34,10 @@ __all__ = [
 ]
 
 LABELS: Final = ("supported", "unsupported", "contradicted")
-COLUMNS: Final = ("case_id", "variant", "offer", "sentence", "passages", "label")
+COLUMNS: Final = ("case_id", "variant", "offer", "sentence", "passages", "label", "labelled_by")
 LABELS_PATH: Final = REPO_ROOT / "evals" / "labels" / "claims.jsonl"
 _PASSAGE_BREAK: Final = "\n\n"
-_STORED: Final = ("case_id", "variant", "offer", "sentence", "label")
+_STORED: Final = ("case_id", "variant", "offer", "sentence", "label", "labelled_by")
 
 
 class LabelError(ValueError):
@@ -52,6 +53,8 @@ class Label:
     offer: str
     sentence: str
     label: str
+    #: Who gave the label.
+    labelled_by: str = ""
 
     @property
     def identity(self) -> Identity:
@@ -73,6 +76,7 @@ def export(report: Mapping[str, Any]) -> str:
                     item["offer"],
                     item["sentence"],
                     _PASSAGE_BREAK.join(item["passages"]),
+                    "",
                     "",
                 ]
             )
@@ -97,7 +101,10 @@ def import_(sheet: str) -> list[Label]:
             raise LabelError(f"{where}: the label must be one of {', '.join(LABELS)}")
         if row["variant"] not in VARIANTS:
             raise LabelError(f"{where}: the variant must be one of {', '.join(VARIANTS)}")
-        item = Label(row["case_id"], row["variant"], row["offer"], row["sentence"], value)
+        by = (row["labelled_by"] or "").strip()
+        if not by:
+            raise LabelError(f"{where}: a label needs the name of who gave it in labelled_by")
+        item = Label(row["case_id"], row["variant"], row["offer"], row["sentence"], value, by)
         previous = found.get(item.identity)
         if previous is not None and previous.label != item.label:
             raise LabelError(f"{where}: the sentence is labelled twice, differently")
@@ -133,6 +140,8 @@ def load(path: Path) -> list[Label]:
                 raise ValueError
             if item.label not in LABELS or item.variant not in VARIANTS:
                 raise ValueError
+            if not item.labelled_by.strip():
+                raise ValueError
         except ValueError:
             raise LabelError(f"{path.name}: line {number}: not a label") from None
         items.append(item)
@@ -150,6 +159,7 @@ def save(path: Path, items: Iterable[Label]) -> None:
                 "offer": item.offer,
                 "sentence": item.sentence,
                 "label": item.label,
+                "labelled_by": item.labelled_by,
             },
             sort_keys=True,
             ensure_ascii=False,
