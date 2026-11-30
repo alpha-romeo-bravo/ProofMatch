@@ -295,6 +295,31 @@ test.describe("no match", () => {
     }
     await expectNoBlockingViolations(page);
   });
+
+  test("from the keyboard, opening the details to change moves the focus into them", async ({
+    page,
+  }) => {
+    await serveChanged(page, (snapshot) => ({
+      ...snapshot,
+      events: snapshot.events
+        .filter((event) => event.type !== "offers.ranked")
+        .map((event) =>
+          event.type === "run.completed"
+            ? { ...event, data: { ...event.data, no_match: { reason_counts: [] } } }
+            : event,
+        ),
+    }));
+    await ask(page);
+
+    await expect(page.getByText("No lender matched these details.")).toBeVisible();
+    await page.getByRole("button", { name: "Edit your details" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Change the amount" })).toBeFocused();
+
+    // Choosing a detail carries the focus on, into its field.
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("How much do you want to borrow?")).toBeFocused();
+  });
 });
 
 test.describe("offline or reconnecting", () => {
@@ -343,7 +368,118 @@ test.describe("offline or reconnecting", () => {
   });
 });
 
+test.describe("offline claim", () => {
+  test("opening a claim with no network keeps the page and offers to try again", async ({
+    page,
+    context,
+  }) => {
+    await ask(page);
+    await expect(offerCards(page)).toHaveCount(3, { timeout: 30_000 });
+    const claim = offerCards(page).first().locator('[data-claim-kind="term"] > button').first();
+    await expect(claim).toBeVisible({ timeout: 30_000 });
+    // The run is over, so nothing else is being fetched while the network is gone.
+    await expect(page.getByText("6 of 6 lenders replied")).toBeVisible();
+
+    await context.setOffline(true);
+    await claim.click();
+    const failed = page.getByRole("alert").filter({ hasText: "Couldn't load the source" });
+    await expect(failed).toBeVisible();
+    await expect(offerCards(page)).toHaveCount(3);
+    await expect(claim).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0);
+    await expectNoBlockingViolations(page);
+
+    await context.setOffline(false);
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(failed).toHaveCount(0);
+  });
+});
+
 test.describe("error", () => {
+  test("while the connection stays down the alert and its request id are left as they were", async ({
+    page,
+  }) => {
+    await refuseStream(page);
+    // Every refused poll comes back with an id of its own, as it does from the service.
+    let polls = 0;
+    await page.route(SNAPSHOT_URL, (route) => {
+      polls += 1;
+      return route.fulfill({
+        status: 503,
+        contentType: "application/problem+json",
+        headers: { "x-request-id": `req-poll-${polls}` },
+        body: "{}",
+      });
+    });
+    await ask(page);
+
+    const panel = page.getByRole("alert").filter({ hasText: "Something went wrong" });
+    await expect(panel).toBeVisible({ timeout: 20_000 });
+    const id = await panel.locator("code").textContent();
+    await panel.evaluate((node) => {
+      const changes = { count: 0 };
+      Object.assign(window, { __alertChanges: changes });
+      new MutationObserver((records) => {
+        changes.count += records.length;
+      }).observe(node, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+    });
+
+    // Two more polls fail while the alert is on the page.
+    const seen = polls;
+    await expect.poll(() => polls, { timeout: 15_000 }).toBeGreaterThanOrEqual(seen + 2);
+    await expect(panel.locator("code")).toHaveText(id ?? "");
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __alertChanges: { count: number } }).__alertChanges.count,
+      ),
+    ).toBe(0);
+  });
+
+  test("a page that breaks while it is open shows a calm screen that can be tried again", async ({
+    page,
+  }) => {
+    await refuseStream(page);
+    // The first poll carries an offers event the page cannot read.
+    let broken = true;
+    await page.route(SNAPSHOT_URL, async (route: Route) => {
+      const response = await route.fetch();
+      const snapshot = (await response.json()) as Snapshot;
+      if (!broken) return route.fulfill({ response, json: snapshot });
+      const last = snapshot.events[snapshot.events.length - 1];
+      const unreadable = {
+        seq: lastSeq(snapshot) + 1,
+        type: "offers.ranked",
+        run_id: last.run_id,
+        at: last.at,
+        data: { offers: null },
+      };
+      return route.fulfill({
+        response,
+        json: { ...snapshot, events: [...snapshot.events, unreadable] },
+      });
+    });
+    await ask(page);
+
+    await expect(page.getByRole("heading", { level: 1, name: "Something went wrong" })).toBeVisible(
+      {
+        timeout: 20_000,
+      },
+    );
+    await expect(page.getByRole("link", { name: "Start a new search" })).toBeVisible();
+    await expectNoBlockingViolations(page);
+
+    broken = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(offerCards(page)).toHaveCount(3, { timeout: 30_000 });
+    await expect(page.getByText("Something went wrong")).toHaveCount(0);
+  });
+
   test("a connection that keeps failing shows what to do and the request id, never the server's words", async ({
     page,
   }) => {

@@ -94,6 +94,39 @@ describe("linkReducer", () => {
     expect(state.link).toEqual({ kind: "offline" });
   });
 
+  it("keeps the first error, and its request id, however many more polls fail", () => {
+    const failed = run([
+      ...Array.from({ length: FAILURES_BEFORE_ERROR - 1 }, () => ({
+        type: "failed" as const,
+        requestId: null,
+      })),
+      { type: "failed", requestId: "first-id" },
+    ]);
+    expect(failed.link).toEqual({ kind: "error", requestId: "first-id" });
+    expect(linkReducer(failed, { type: "failed", requestId: "second-id" })).toBe(failed);
+    expect(linkReducer(failed, { type: "failed", requestId: null })).toBe(failed);
+  });
+
+  it("starts a new count, and may take a new request id, once the connection has recovered", () => {
+    const failed = run(
+      Array.from({ length: FAILURES_BEFORE_ERROR }, () => ({
+        type: "failed" as const,
+        requestId: "old-id",
+      })),
+    );
+    const again = run(
+      [
+        { type: "alive" },
+        ...Array.from({ length: FAILURES_BEFORE_ERROR }, () => ({
+          type: "failed" as const,
+          requestId: "new-id",
+        })),
+      ],
+      failed,
+    );
+    expect(again.link).toEqual({ kind: "error", requestId: "new-id" });
+  });
+
   it("leaves an error only when something arrives", () => {
     const failed = run(
       Array.from({ length: FAILURES_BEFORE_ERROR }, () => ({

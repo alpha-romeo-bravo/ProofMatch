@@ -49,6 +49,8 @@ export function linkReducer(state: ConnectionState, event: ConnectionEvent): Con
       return { link: { kind: "reconnecting" }, failures: state.failures };
     case "failed": {
       if (link.kind === "offline") return state;
+      // The first error stands, with its request id, until something arrives.
+      if (link.kind === "error") return state;
       const failures = state.failures + 1;
       if (failures >= FAILURES_BEFORE_ERROR) {
         return { link: { kind: "error", requestId: event.requestId }, failures };

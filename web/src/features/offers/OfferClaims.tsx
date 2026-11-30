@@ -1,18 +1,23 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import type { VerifiedClaimOut } from "@/lib/api/types";
 import { Icon } from "@/components/Icon";
+import type ProofSheetComponent from "@/features/proof/ProofSheet";
+import { SheetLoadFailed } from "@/features/proof/SheetLoadFailed";
+import { retryableImport } from "@/lib/retryableImport";
 import { removedClaimsText } from "./evidenceText";
 
 // The sheet and its animation code load when a claim is first opened.
-const ProofSheet = dynamic(() => import("@/features/proof/ProofSheet"), { ssr: false });
+const proofSheet = retryableImport(() => import("@/features/proof/ProofSheet"));
+
+type Sheet = typeof ProofSheetComponent;
 
 /**
  * Claims as a list, each opening its proof in a sheet. The sheet loads on the
  * first open and stays mounted so it can close with its exit; focus goes back to
- * the claim that opened it.
+ * the claim that opened it. If the sheet cannot be fetched the list stays and
+ * says so beside the claims, with a way to try again.
  */
 export function ClaimList({
   runId,
@@ -23,8 +28,22 @@ export function ClaimList({
 }) {
   const [claim, setClaim] = useState<VerifiedClaimOut | null>(null);
   const [open, setOpen] = useState(false);
+  // Held in an object: a component is a function, which state would call.
+  const [sheet, setSheet] = useState<{ Component: Sheet } | null>(() => {
+    const loaded = proofSheet.peek();
+    return loaded ? { Component: loaded } : null;
+  });
+  const [loadFailed, setLoadFailed] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
   const close = useCallback(() => setOpen(false), []);
+
+  const fetchSheet = useCallback(() => {
+    setLoadFailed(false);
+    proofSheet.load().then(
+      (Component) => setSheet({ Component }),
+      () => setLoadFailed(true),
+    );
+  }, []);
 
   return (
     <>
@@ -38,6 +57,7 @@ export function ClaimList({
                 trigger.current = event.currentTarget;
                 setClaim(item);
                 setOpen(true);
+                if (sheet === null) fetchSheet();
               }}
               className="flex min-h-11 w-full items-start justify-between gap-3 rounded-control py-2 text-left text-base text-ink hover:bg-proof-tint"
             >
@@ -47,8 +67,9 @@ export function ClaimList({
           </li>
         ))}
       </ul>
-      {claim !== null ? (
-        <ProofSheet
+      {loadFailed ? <SheetLoadFailed onRetry={fetchSheet} /> : null}
+      {claim !== null && sheet !== null ? (
+        <sheet.Component
           open={open}
           runId={runId}
           claim={claim}

@@ -19,7 +19,13 @@ export function NoMatch({ runId, reasonCodes }: { runId: string; reasonCodes: re
   const [editing, setEditing] = useState<EditField | null>(null);
   const [choosing, setChoosing] = useState(false);
   const form = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLUListElement>(null);
   const canEdit = reasons.length === 0 || reasons.some((reason) => reason.edit !== null);
+
+  // The button that opened the list of details is gone once it opens, so the focus goes to the list.
+  useEffect(() => {
+    if (choosing) details.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [choosing]);
 
   // Opening a change moves the focus into it, so a keyboard follows the action.
   useEffect(() => {
@@ -56,17 +62,12 @@ export function NoMatch({ runId, reasonCodes }: { runId: string; reasonCodes: re
           <p className="text-base text-muted">{NO_REASONS_TEXT}</p>
           {!choosing ? (
             <div>
-              <Button
-                type="button"
-                variant="outline"
-                aria-expanded={false}
-                onClick={() => setChoosing(true)}
-              >
+              <Button type="button" variant="outline" onClick={() => setChoosing(true)}>
                 Edit your details
               </Button>
             </div>
           ) : (
-            <ul aria-label="Details you can change" className="flex flex-wrap gap-2">
+            <ul ref={details} aria-label="Details you can change" className="flex flex-wrap gap-2">
               {EDIT_FIELDS.map((field) => (
                 <li key={field}>
                   <Button

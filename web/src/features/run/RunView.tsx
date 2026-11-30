@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import { MotionConfig } from "motion/react";
 import { AskQuestion } from "@/features/followup/AskQuestion";
 import { OfferList } from "@/features/offers/OfferList";
+import { quotesAtLoad } from "@/features/offers/arrivals";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RunSnapshot, RunStatus } from "@/lib/api/types";
@@ -57,6 +59,8 @@ export function RunView({
   requestId: string;
 }) {
   const { state, link } = useRunEvents(runId, snapshot);
+  // The offers on the page when it opened; any that arrive after it enter with motion.
+  const [present] = useState(() => quotesAtLoad(snapshot));
   const finished = isTerminalStatus(state.status);
   const failed = state.status === "FAILED";
   const cancelled = state.status === "CANCELLED";
@@ -145,6 +149,7 @@ export function RunView({
             offers={state.offers}
             claims={state.claims}
             removed={state.removed}
+            present={present}
           />
         ) : finished && !failed && !cancelled ? (
           <NoMatch runId={runId} reasonCodes={state.noMatch?.reasonCodes ?? []} />

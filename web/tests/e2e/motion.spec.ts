@@ -171,6 +171,33 @@ async function watchMovement(page: Page) {
   });
 }
 
+/**
+ * Watches the offers' own entrance. The layout animation only moves a card; it
+ * never changes its opacity, so a card that is part way to fully shown can only
+ * be one that is rising in. `apart` counts frames in which two cards were at
+ * different points of it, which is the stagger.
+ */
+async function watchOfferEntry(page: Page) {
+  await page.addInitScript(() => {
+    const entry = { dimmed: 0, apart: 0 };
+    Object.assign(window, { __entry: entry });
+    const sample = () => {
+      const opacities = [...document.querySelectorAll('ol[aria-label="Ranked offers"] > li')].map(
+        (item) => Number(getComputedStyle(item).opacity),
+      );
+      if (opacities.some((opacity) => opacity < 1)) entry.dimmed += 1;
+      if (new Set(opacities).size > 1) entry.apart += 1;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+}
+
+const entered = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __entry: { dimmed: number; apart: number } }).__entry,
+  );
+
 const moved = (page: Page) =>
   page.evaluate(() => (window as unknown as { __moved: string[] }).__moved);
 const runningAnimations = (page: Page) =>
@@ -195,12 +222,34 @@ test.describe("reduced motion", () => {
   test.describe("not asked for", () => {
     test.use({ reducedMotion: "no-preference" });
 
-    test("offers do move in, so the watch above can tell", async ({ page }) => {
+    test("the movement watch can tell when something moves", async ({ page }) => {
       await watchMovement(page);
       await ask(page);
       await waitForWholeRun(page);
 
       expect((await moved(page)).length).toBeGreaterThan(0);
+    });
+
+    test("offers that arrive rise in one after another", async ({ page }) => {
+      await watchOfferEntry(page);
+      await ask(page);
+      await waitForWholeRun(page);
+
+      const { dimmed, apart } = await entered(page);
+      expect(dimmed).toBeGreaterThan(0);
+      expect(apart).toBeGreaterThan(0);
+    });
+
+    test("offers that were there when the page opened do not move in", async ({ page }) => {
+      await ask(page);
+      await waitForWholeRun(page);
+
+      await watchOfferEntry(page);
+      await page.reload();
+      await expect(offerCards(page)).toHaveCount(3);
+      await page.waitForTimeout(800);
+
+      expect(await entered(page)).toEqual({ dimmed: 0, apart: 0 });
     });
   });
 });
