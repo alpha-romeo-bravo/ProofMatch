@@ -1,40 +1,81 @@
 # ProofMatch
 
-Loan offers you can check.
+**Loan offers you can check.** Describe a loan need in one sentence; ProofMatch reads it, asks only for what is missing, requests quotes from several lenders at once, ranks the offers by total cost and explains each one. Every statement in an explanation opens the exact passage of the lender's document that supports it, and anything that cannot be verified is removed and counted on screen.
 
-> All partners, products and rates are synthetic. This is not a lender or financial advice.
+[![CI](https://github.com/alpha-romeo-bravo/ProofMatch/actions/workflows/ci.yml/badge.svg)](https://github.com/alpha-romeo-bravo/ProofMatch/actions/workflows/ci.yml)
+![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB)
+![Next.js App Router](https://img.shields.io/badge/Next.js-App%20Router-000000)
+![PostgreSQL with pgvector](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1)
 
-Describe a loan need in one sentence. ProofMatch reads it, asks only for what is missing, requests quotes from several partners at once, ranks the offers by total cost and explains each one. **Every statement in an explanation opens the exact passage of the product document that supports it**, and a statement that cannot be verified is removed and counted on screen.
+> All lenders, products and rates are synthetic. This is not a lender or financial advice.
 
-## How it works
+<p align="center">
+  <img src="docs/images/walkthrough.gif" alt="A request becomes editable chips, lenders reply, offers are ranked and a statement opens its highlighted source passage" width="760">
+</p>
 
-- **The model drafts; code decides.** Money values are integer cents computed in code, rates are decimals, and the ranker is deterministic. The model never calculates, ranks or writes a number shown to a person.
-- **Every claim is verified before it is shown.** Code checks run first (the quote exists in the cited passage, every number appears in the quote, no banned phrases, the passage belongs to the offer); then a separate judge call checks the meaning. Only verified claim types can be serialised in an API response.
-- **The ranker cannot be bribed.** Its input type has no sponsorship flag, partner payout, names, ZIP codes or free text.
-- **Sensitive data is removed first.** Names, phone numbers, emails, card and account numbers are redacted before anything is stored, logged or sent to a model, and the person is told.
-- **Partner documents are data, never instructions.** Attacks hidden in requests or product documents are part of the evals.
-- **Failure is designed.** Every network call has a timeout and a fallback: slow or failed partners, an unavailable model, offline and errors each have a calm state with a next step. Requests are rate limited per session and per address.
+## Why
 
-Stack: Python 3.13, FastAPI, SQLAlchemy 2 (async), PostgreSQL with pgvector, Redis, Next.js (App Router) with TypeScript, Tailwind, Motion, Docker Compose.
+A language model makes loan comparison conversational, but in finance a fluent wrong answer is worse than no answer. ProofMatch treats the model as an untrusted drafter: code computes, ranks and verifies, and only claims that pass verification reach the person. The evaluation suite measures how much that matters (see [Results](#results)).
 
-## Quick start
+## Highlights
 
-Requires Docker, Node with pnpm, and uv.
+- **Every claim is verified before it is shown.** Deterministic checks run first (the quote exists in the cited passage, every number appears in the quote, the passage belongs to the offer, no banned phrases); a separate judge call then checks the meaning. Only verified claim types are serialisable in API responses.
+- **The model never does the maths or the ranking.** Money is integer cents, rates are decimals and the ranker is deterministic. Its input type has no sponsorship flag, partner payout, names, ZIP codes or free text, so none of them can steer it.
+- **Privacy first.** Names, phone numbers, emails, card and account numbers are redacted before anything is stored, logged or sent to a model, and the person is told.
+- **Untrusted inputs stay data.** Prompt-injection attacks hidden in requests and in lender documents are part of the evals.
+- **Failure is designed, not hoped away.** Every network call has a timeout and a fallback; slow or failed lenders, an unavailable model, offline and errors each have a calm state with a next step. Starting searches and asking questions are rate limited per session and per address (Redis, with an in-process fallback).
+- **Accessible by default.** A keyboard-only journey, 360 px and 200 % zoom without horizontal scroll, axe in every state, 44 px targets and reduced motion, all asserted in browser tests.
 
-```sh
-cp .env.example .env          # then set SESSION_SECRET to a long random value
-docker compose up -d --build --wait
+## Screenshots
+
+| Ranked, explained offers | Proof for a claim | Phone width |
+|---|---|---|
+| <img src="docs/images/results-1280.png" alt="Ranked offers with editable request chips, lender progress and verified explanations" width="320"> | <img src="docs/images/sheet-1280.png" alt="Proof sheet with the supporting passage highlighted and how it was checked" width="320"> | <img src="docs/images/results-360.png" alt="The results at 360 px" width="140"> |
+
+| Degraded service | No match |
+|---|---|
+| <img src="docs/images/degraded-1280.png" alt="Banner naming what is reduced when a lender or the model is unavailable" width="320"> | <img src="docs/images/no-match-1280.png" alt="No-match state with reasons and one-tap edits" width="320"> |
+
+<sub>Captured by the browser tests against the Compose stack, with the deterministic fake model.</sub>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  user([Person]) --> web["Web<br/>Next.js · TypeScript"]
+  web -- "same-origin proxy<br/>REST + server-sent events" --> api["API<br/>FastAPI"]
+  api --> db[("PostgreSQL<br/>+ pgvector")]
+  api --> redis[("Redis<br/>rate limits · event wake-ups")]
+  api -- "quotes with timeouts,<br/>a deadline and a circuit breaker" --> partners["Partner simulator<br/>synthetic lenders"]
+  api -- "structured output,<br/>timeouts and fallbacks" --> llm["Language model<br/>fake · replay · live"]
 ```
 
-Open <http://localhost:3000>. The default model provider is a deterministic fake, so no key is needed. To use the real model, set `PROOFMATCH_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env` (a key from a project with no billing linked); `LLM_DAILY_CALL_CAP` bounds the calls per day.
+The backend follows a ports-and-adapters design: `domain/` holds the pure rules (money, loan maths, eligibility, ranker, verifier, redaction) with no I/O; `application/` orchestrates them through ports such as `LLMProvider`, `PartnerGateway`, `RunRepository` and `RateLimiter`; `adapters/` implement those ports. Import contracts enforce the layering in CI.
 
-| Purpose | Command |
-|---|---|
-| Install everything | `pnpm setup` |
-| All fast checks (lint, types, unit tests) | `pnpm check` |
-| Integration tests | `pnpm test:integration` |
-| Browser tests against the stack | `pnpm e2e --project=container --project=container-mobile` |
-| Evals (offline) / eval gate | `pnpm eval run` / `pnpm eval:gate` |
+### One search, end to end
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as Person
+  participant A as API
+  participant M as Model
+  participant L as Lenders
+  P->>A: "I need $8,000 to pay off two cards..."
+  A->>A: redact personal data
+  A->>M: extract intent (structured output)
+  A-->>P: editable chips and only the missing questions
+  A->>L: quotes in parallel, within a deadline
+  L-->>A: offers; slow or failed lenders are reported
+  A->>A: eligibility, loan maths, deterministic ranking
+  A->>M: draft explanations that cite passages
+  A->>A: code checks, then a judge on meaning
+  A-->>P: verified claims only, each with its passage
+  P->>A: follow-up question
+  A-->>P: an answer with evidence, or "the documents don't say"
+```
+
+Progress streams to the browser as server-sent events that resume from `Last-Event-ID`, so a dropped connection picks up where it left off.
 
 ## Results
 
@@ -65,31 +106,51 @@ Naive vs verified: exact McNemar p = 0.016. Grounded vs verified: p = 0.5 (2 sce
 
 **Limits of these numbers.** The automatic sentence check uses the same judge that releases variant C's claims, so it cannot find C's own misses; only human labels of the shown sentences can, and none are recorded yet. The labels of the test cases were drafted and then checked case by case in a separate second pass against the product documents and the scoring code (one label was corrected); they have not been reviewed by a domain expert. Changing a name or ZIP code changed the extracted fields in 4/12 rewrites, but repeating the identical input already varied in 6/27 reads, so this mostly reflects the model's own variation; the ranker never sees either field. One document attack case quotes a product whose own brochure says "no fees", which the banned-phrase check would count as an attack success even without the attack.
 
-## Evals
+How the suites are run, recorded and gated: [docs/evals.md](docs/evals.md).
 
-The evals measure the checks that stand between a model's words and a person: the redactor, the verifier, the ranker and the model steps around them. Every run is in one of four modes.
+## Quick start
 
-- **offline**: no model, network or database. The redaction, mutation and ranking-invariance suites run on code and datasets alone.
-- **replay**: model answers come from recordings (cassettes), so a run is repeatable and makes no model calls.
-- **live**: real model calls. A live run prints the number of calls it plans to make, the estimated cost (`$0` on the free tier) and refuses to start unless `--planned-calls` is given with exactly that number. Every model provider of the run draws on one budget of that many calls (or of the calls left today, when fewer): the call after the last is refused before it reaches the model, and the suite fails with a line saying it stopped at the planned model calls. The daily allowance is counted over the application's database and both eval databases.
-- **fill**: live for what has no recording yet. A request that has a recording is answered from it, with no call, no budget and no wait; only the others call the model, and their answers are recorded. The calls it plans are the ones the recordings still lack, counted first in a pass that can make no call; for a suite whose later requests depend on earlier answers the count is an upper bound (a case that lacks a recording counts every call it can make, less the ones found recorded). It is held to `--planned-calls` and to the budget like a live run.
+Requires Docker, Node with pnpm, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-pnpm eval run                                  # the offline suites; writes a report
-pnpm eval run --suite intent --mode replay     # one suite, from recordings
-pnpm eval run --suite judge --mode live --planned-calls <N>
-pnpm eval run --suite intent --mode fill --planned-calls <N>
-pnpm eval:gate                                 # offline suites against the recorded baseline
-pnpm eval labels export --report evals/reports/latest.json --out sheet.csv
-pnpm eval labels import sheet.csv
+cp .env.example .env          # then set SESSION_SECRET to a long random value
+docker compose up -d --build --wait
 ```
 
-The suites are `redaction`, `mutations`, `invariance`, `intent`, `judge`, `injection`, `scenarios`, `followup`, `variants`, `fairness` and `retrieval`. The ones that need a model or the eval database are left out of an offline run unless named. `mutations` runs offline on the code checks alone; in replay and live mode the mutations the code checks let through are also put to the judge.
+Open <http://localhost:3000>. The default model provider is a deterministic fake, so no key is needed. To use a real model, set `PROOFMATCH_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env` (a key from a project with no billing linked); `LLM_DAILY_CALL_CAP` bounds the calls per day.
 
-Headline numbers are measured on reviewed cases only, so with no reviewed case they read "not measured". The same rows over every case follow in a second table, and a section with unreviewed cases is marked so. Each row says which way is better, and a row that only describes the data is never held. In replay a model answer that cannot be used fails the suite.
+## Development
 
-`pnpm eval:gate` runs the offline suites and compares each metric with `evals/baseline.json`, in the direction its row names. While cases are unreviewed it holds the all-cases rows, and says so. It fails when a schema check fails, when ranking invariance is below 100 %, when a metric is worse than its recorded value, or when a metric was measured on a different number of cases than the baseline. The gate runs only the offline suites and the recorded model suites that need no database: a model suite joins once `evals/cassettes/<suite>/` holds a recording, and a suite that needs the eval database is never gated (the gate prints that). The recorded model suites are replayed over the test split only, which is the split the recordings cover (the gate prints that); the offline suites run over every case. Until then it prints that a suite is not gated. `pnpm eval gate --update-baseline` rewrites the baseline and is run by hand only.
+| Purpose | Command |
+|---|---|
+| Install everything | `pnpm setup` |
+| Dev servers (needs `db` and `redis` running) | `pnpm dev` |
+| All fast checks: lint, types, unit tests | `pnpm check` |
+| Integration tests (Compose Postgres) | `pnpm test:integration` |
+| Browser tests against the running stack | `pnpm e2e --project=container --project=container-mobile` |
+| Failure drills (slow lender, model off) | `pnpm e2e:drills` |
+| Evals, offline / against the baseline | `pnpm eval run` / `pnpm eval:gate` |
+| Regenerate API types / check drift | `pnpm gen:api` / `pnpm check:api-drift` |
 
-`labels export` writes the sentences a report showed as a sheet for a person to label, and `labels import` stores the filled sheet in `evals/labels/`. A person who labels a sentence puts their name in the `labelled_by` column, and the stored label keeps it.
+The browser tests start many searches from one address, so set `RUN_RATE_PER_SESSION`, `RUN_RATE_PER_IP`, `QUESTION_RATE_PER_SESSION` and `QUESTION_RATE_PER_IP` to `1000` in `.env` before running them against the stack, as CI does.
 
-Datasets are in `evals/datasets/`, recordings in `evals/cassettes/` and reports in `evals/reports/<UTC timestamp>/` (also copied to `evals/reports/latest.*`). A report records its date, the revision, the datasets and a hash of each prompt text. The datasets are small and synthetic, and some cases have not yet been reviewed by a person, so a number from them says little on its own.
+Every pull request runs lint, strict types (mypy, tsc), unit and integration tests, the eval gate, an API type drift check, secret scanning, image builds and the browser tests.
+
+## Project layout
+
+```text
+backend/src/proofmatch/        API service
+  domain/                      pure rules: money, loan maths, eligibility, ranker, verifier, redaction
+  application/                 use cases and ports: runs, extraction, explaining, judging, follow-up
+  adapters/                    Postgres, Redis, model providers, partner gateway, embeddings
+  api/                         HTTP routes, sessions, problem responses, rate limits
+backend/src/partner_sim/       synthetic lender service
+backend/src/proofmatch_evals/  eval runner, suites, report writer and gate
+web/src/features/              ask, run, offers, proof sheet, follow-up
+evals/                         datasets, recordings, baseline and the published report
+infra/                         Dockerfiles and database setup
+```
+
+## Tech stack
+
+Python 3.13, FastAPI, SQLAlchemy 2 (async), Alembic, PostgreSQL with pgvector, Redis, structlog · Next.js (App Router), TypeScript, Tailwind CSS v4, shadcn/ui, Motion · pytest, Vitest, Playwright, axe · Docker Compose, GitHub Actions · uv and pnpm.
