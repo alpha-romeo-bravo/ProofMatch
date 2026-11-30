@@ -5,11 +5,13 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from proofmatch_evals import cli
 from proofmatch_evals.cases import Dataset, DatasetError, Split
+from proofmatch_evals.meta import Mode
 from proofmatch_evals.providers import CallBudget, CallBudgetReached, ModeNotSupported
 from proofmatch_evals.report import ALL_CASES, MetricRow, Section
 from proofmatch_evals.stack import StackUnavailable
@@ -655,3 +657,217 @@ def test_in_replay_every_kind_of_unusable_answer_of_a_suite_is_counted(
     assert code == 1
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["sections"][0]["failures"] == ["injection: 3 unusable answers"]
+
+
+# ---- fill: only what has no recording is asked of the model ----
+
+
+def _fill_argv(tmp_path: Path, planned: int | None, *more: str) -> list[str]:
+    plan = [] if planned is None else ["--planned-calls", str(planned)]
+    return ["run", "--mode", "fill", *plan, "--out", str(tmp_path), *more]
+
+
+def _fill_suite(
+    name: str,
+    *,
+    unrecorded: dict[str, int] | None = None,
+    recorded: dict[str, int] | None = None,
+    rows: bool = True,
+    scope_calls: Callable[[Path, Split | None], Callable[[str], int]] | None = None,
+    seen: list[cli.RunRequest] | None = None,
+) -> cli.Suite:
+    """A suite that notes, in a pass that may make no call, the requests that had no recording."""
+
+    def run(request: cli.RunRequest) -> Section:
+        if seen is not None:
+            seen.append(request)
+        if request.budget is not None and request.budget.limit == 0:
+            for scope, count in (recorded or {}).items():
+                for _ in range(count):
+                    request.budget.note(scope, recorded=True)
+            for scope, count in (unrecorded or {}).items():
+                for _ in range(count):
+                    request.budget.note(scope, recorded=False)
+        if not rows:
+            return Section(title=name, rows=[], failures=["the eval database is not reachable"])
+        return _passing(name)
+
+    return cli.Suite(name, run, live=True, needs_model=True, scope_calls=scope_calls)
+
+
+def _install_suites(monkeypatch: pytest.MonkeyPatch, *suites: cli.Suite) -> None:
+    monkeypatch.setattr(cli, "SUITES", {suite.name: suite for suite in suites})
+
+
+def test_the_modes_include_fill() -> None:
+    assert "fill" in get_args(Mode)
+
+
+def test_fill_without_planned_calls_exits_before_a_real_run_and_says_what_it_would_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 2, "b": 1}, seen=seen))
+
+    code = cli.main(_fill_argv(tmp_path, None), now=NOW)
+
+    assert code == 2
+    assert "fill mode needs --planned-calls (this selection plans 3 model calls)" in (
+        capsys.readouterr().err
+    )
+    assert [request.budget.limit for request in seen if request.budget] == [0]
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_fill_counts_only_the_requests_that_have_no_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(
+        monkeypatch,
+        _fill_suite("one", unrecorded={"a": 2}, recorded={"a": 5, "b": 9}, seen=seen),
+        _fill_suite("two", unrecorded={"c": 1}),
+    )
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_fill_argv(tmp_path, 3), now=NOW) == 0
+
+    out = capsys.readouterr().out
+    assert "planned model calls: 3" in out
+    assert "estimated cost: $0 on the free tier (no billing account is linked)" in out
+    real = seen[-1]
+    assert real.mode == "fill"
+    assert real.planned_calls == 3
+    assert real.budget is not None
+    assert real.budget.limit == 3
+    assert real.budget.pace is not None
+
+
+def test_a_fill_pass_to_count_the_calls_may_make_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 1}, seen=seen))
+    _calls_left(monkeypatch, 50)
+
+    cli.main(_fill_argv(tmp_path, 1), now=NOW)
+
+    counting = seen[0]
+    assert counting.mode == "fill"
+    assert counting.budget is not None
+    assert (counting.budget.limit, counting.budget.pace) == (0, None)
+    assert counting.planned_calls is None
+
+
+def test_fill_passes_the_split_to_the_counting_pass_and_the_real_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 1}, seen=seen))
+    _calls_left(monkeypatch, 50)
+
+    cli.main(_fill_argv(tmp_path, 1, "--split", "test"), now=NOW)
+
+    assert [request.split for request in seen] == ["test", "test"]
+
+
+def test_a_scope_that_lacks_a_recording_counts_up_to_its_most_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = _fill_suite(
+        "one",
+        unrecorded={"a": 1, "b": 1},
+        recorded={"a": 2},
+        scope_calls=lambda _, __: lambda scope: 6,
+    )
+    _install_suites(monkeypatch, suite)
+    _calls_left(monkeypatch, 50)
+
+    code = cli.main(_fill_argv(tmp_path, 3), now=NOW)
+
+    # a: 6 at most less the 2 recorded is 4; b: 6.
+    assert code == 2
+    assert "planned model calls: 10" in capsys.readouterr().out
+
+
+def test_fill_with_other_planned_calls_than_the_missing_ones_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 2}, seen=seen))
+    _calls_left(monkeypatch, 50)
+
+    code = cli.main(_fill_argv(tmp_path, 5), now=NOW)
+
+    assert code == 2
+    assert "--planned-calls must equal the planned model calls (2)" in capsys.readouterr().err
+    assert len(seen) == 1
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_fill_that_needs_more_calls_than_are_left_today_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 4}))
+    _calls_left(monkeypatch, 3)
+
+    assert cli.main(_fill_argv(tmp_path, 4), now=NOW) == 2
+    assert "4 planned model calls are more than the 3 left today" in capsys.readouterr().err
+
+
+def test_fill_with_nothing_missing_says_so_and_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[cli.RunRequest] = []
+    _install_suites(monkeypatch, _fill_suite("one", recorded={"a": 3}, seen=seen))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_fill_argv(tmp_path, 1), now=NOW) == 2
+
+    assert "every request has a recording" in capsys.readouterr().err
+    assert len(seen) == 1
+
+
+def test_fill_refuses_when_the_calls_of_a_suite_cannot_be_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_suites(monkeypatch, _fill_suite("one", rows=False))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_fill_argv(tmp_path, 1), now=NOW) == 2
+
+    err = capsys.readouterr().err
+    assert "the calls still needed by one could not be counted" in err
+    assert "the eval database is not reachable" in err
+
+
+def test_fill_refuses_a_suite_that_does_not_support_live_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    offline_only = cli.Suite("offline", lambda request: _passing("Offline"))
+    _install_suites(monkeypatch, _fill_suite("one", unrecorded={"a": 1}), offline_only)
+
+    assert cli.main(_fill_argv(tmp_path, 1), now=NOW) == 2
+    assert "these suites do not support live mode: offline" in capsys.readouterr().err
+
+
+def test_in_fill_an_unusable_answer_is_a_result_and_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    section = Section(title="Unusable", rows=[MetricRow(cli.UNUSABLE_ROW, Rate(1, 4))])
+
+    def run(request: cli.RunRequest) -> Section:
+        if request.budget is not None and request.budget.limit == 0:
+            request.budget.note("a", recorded=False)
+        return section
+
+    _install_suites(monkeypatch, cli.Suite("one", run, live=True))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_fill_argv(tmp_path, 1), now=NOW) == 0
+
+
+def test_the_suites_that_run_whole_requests_say_how_many_calls_a_case_can_make() -> None:
+    chains = {"scenarios", "followup", "variants", "injection"}
+
+    assert {name for name, suite in cli.SUITES.items() if suite.scope_calls} == chains

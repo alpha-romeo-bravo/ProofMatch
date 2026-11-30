@@ -471,3 +471,7 @@ async def test_a_question_that_ended_because_a_model_answer_was_unusable_is_coun
 
     assert _counts(section, "unusable answers") == (1, 2)
     assert section.failures == []
+
+
+def test_a_follow_up_case_can_make_a_matched_run_and_a_question() -> None:
+    assert followup.scope_calls(DATASETS)("followup-01") == 5 + 7

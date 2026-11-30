@@ -15,7 +15,7 @@ from proofmatch_evals.cases import Dataset
 
 __all__ = ["REPO_ROOT", "UNKNOWN", "Mode", "ReportMeta", "collect_meta"]
 
-Mode = Literal["offline", "replay", "live"]
+Mode = Literal["offline", "replay", "live", "fill"]
 MODES: tuple[str, ...] = get_args(Mode)
 
 UNKNOWN = "unknown"

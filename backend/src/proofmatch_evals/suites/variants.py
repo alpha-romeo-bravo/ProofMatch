@@ -17,7 +17,7 @@ cannot be used, is left out of every variant; a case with no recording fails the
 """
 
 import asyncio
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -51,6 +51,7 @@ __all__ = [
     "estimate",
     "measure",
     "run",
+    "scope_calls",
 ]
 
 NAME: Final = "variants"
@@ -471,6 +472,11 @@ def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = [scenarios.parse_case(case) for case in dataset.cases]
     return scenarios.estimate(datasets_dir, split) + len(cases) * (_NAIVE_CALLS + _JUDGE_CALLS)
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one scenario can make: its run, the naive call and the judge calls."""
+    return lambda scope: scenarios.MATCHED_RUN_CALLS + _NAIVE_CALLS + _JUDGE_CALLS
 
 
 async def _measure_in_stack(

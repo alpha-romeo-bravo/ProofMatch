@@ -1,13 +1,15 @@
 """The eval stack's parts that need no database: names, urls, snapshots and the unreachable case."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from proofmatch.adapters.clock import SystemClock
+from proofmatch.adapters.llm.cassettes import write_cassette
 from proofmatch.adapters.llm.fake import FakeLLMProvider
-from proofmatch.application.ports import LlmCallRecord
+from proofmatch.application.ports import LlmCallRecord, StructuredResult
 from proofmatch.application.spend import SpendGuard
 from proofmatch.config.settings import Settings
 from proofmatch_evals import stack
@@ -436,3 +438,56 @@ async def test_a_log_over_the_stack_database_keeps_the_run_of_each_row() -> None
     await stack.DailyCallLog(own, []).record(record)
 
     assert own.records[0].run_id == run
+
+
+# ---- fill: recorded requests never reach the guard, the budget or the log ----
+
+
+def test_a_fill_waits_as_long_as_a_live_run_and_logs_as_one() -> None:
+    assert stack.default_wait_s("fill") == 120
+    assert stack.log_database("fill", stack.INJECTION_DATABASE, None) == stack.EVAL_DATABASE
+    assert stack.log_database("fill", stack.EVAL_DATABASE, None) == stack.EVAL_DATABASE
+
+
+async def test_a_metered_fill_answers_a_recorded_request_before_the_budget_and_the_guard(
+    tmp_path: Path,
+) -> None:
+    known = make_llm_request()
+    write_cassette(
+        tmp_path,
+        known,
+        StructuredResult(
+            data={"ok": 1},
+            model="m",
+            input_tokens=1,
+            output_tokens=1,
+            latency_ms=0,
+            stop_reason="complete",
+        ),
+    )
+    own = _Log()
+    tracker = MissTracker(
+        FakeLLMProvider({"judge": lambda request: {"ok": True}}), recordings=tmp_path
+    )
+    guard = SpendGuard(
+        tracker,
+        own,
+        SystemClock(),
+        call_cap=100,
+        token_cap=1_000_000,
+        provider_name="gemini",
+        metered=True,
+    )
+    budget = CallBudget(1)
+    model = stack._Metered(tracker, guard, budget)
+
+    assert (await model.generate(known)).data == {"ok": 1}
+    assert own.records == []
+    assert budget.used == 0
+
+    await model.generate(make_llm_request(purpose="judge"))
+    with pytest.raises(CallBudgetReached):
+        await model.generate(make_llm_request(purpose="judge", instructions="another"))
+
+    assert len(own.records) == 1
+    assert (budget.used, budget.refused) == (1, 1)

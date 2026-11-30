@@ -13,7 +13,7 @@ disagreement with ``expected`` is a result, not a failure.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -40,6 +40,7 @@ __all__ = [
     "measure",
     "parse_case",
     "run",
+    "scope_calls",
     "spend_notes",
 ]
 
@@ -268,6 +269,11 @@ def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     whatever it expects, since a model may read a message differently than a case expects."""
     dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     return len([parse_case(case) for case in dataset.cases]) * MATCHED_RUN_CALLS
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one case can make: the run of a case that finds offers."""
+    return lambda scope: MATCHED_RUN_CALLS
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:

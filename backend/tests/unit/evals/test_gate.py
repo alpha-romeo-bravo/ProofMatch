@@ -499,11 +499,56 @@ def test_the_gate_command_rejects_an_unknown_option() -> None:
     assert cli.main(["gate", "--mode", "live"]) == 2
 
 
-def test_the_recorded_baseline_holds_for_the_current_code(
-    capsys: pytest.CaptureFixture[str],
+def test_the_offline_baseline_holds_for_the_current_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # No recordings are read, so only what needs no model is held to the baseline.
+    monkeypatch.setattr(cli, "CASSETTES_DIR", tmp_path)
+
     assert cli.main(["gate"]) == 0
     assert "— below" not in capsys.readouterr().out
+
+
+def test_no_metric_is_worse_than_the_baseline_over_the_recorded_split(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The recordings may be incomplete or measured on another number of cases than the baseline
+    # (the exit code says so); no metric may be worse than its recorded value.
+    cli.main(["gate"])
+
+    out = capsys.readouterr().out
+    assert "— below" not in out
+    assert "— above" not in out
+
+
+def test_the_model_suites_are_replayed_over_the_recorded_split_and_the_offline_ones_over_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+
+    def recording(name: str) -> Callable[[cli.RunRequest], Section]:
+        def run(request: cli.RunRequest) -> Section:
+            seen[name] = request.split
+            return _passing_sections().get(name, Section(title=name, rows=[]))
+
+        return run
+
+    suites = {name: cli.Suite(name=name, run=recording(name)) for name in _passing_sections()}
+    suites["intent"] = cli.Suite(
+        name="intent", run=recording("intent"), live=True, needs_model=True
+    )
+    monkeypatch.setattr(cli, "SUITES", suites)
+    (tmp_path / "cassettes" / "intent").mkdir(parents=True)
+    (tmp_path / "cassettes" / "intent" / "a.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cli, "CASSETTES_DIR", tmp_path / "cassettes")
+    path = _write(tmp_path / "b.json", **{CAUGHT: (9, 10), KEPT: (0, 5), ORDER: (36, 36)})
+
+    cli.main(["gate", "--baseline", str(path)])
+
+    assert gate.RECORDED_SPLIT == "test"
+    assert seen["intent"] == gate.RECORDED_SPLIT
+    assert [seen[name] for name in gate.OFFLINE_SUITES] == [None, None, None]
+    assert f"replayed over the {gate.RECORDED_SPLIT} split only" in capsys.readouterr().out
 
 
 # --- the direction of every row of every suite ----------------------------------------------

@@ -318,3 +318,167 @@ async def test_two_providers_draw_on_one_budget() -> None:
         await b.generate(make_llm_request())
 
     assert (first.requests, second.requests) == (2, 1)
+
+
+# ---- fill: recorded requests are answered from their recording, the rest go to the service ----
+
+
+def _fill(tmp_path: Path, repeat: int = 0) -> tuple[MissTracker, _Closable]:
+    inner = _Closable()
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        database_url="postgresql+asyncpg://u:p@localhost:5432/d",
+        redis_url="redis://localhost:6379/0",
+        partner_sim_url="http://localhost:8100",
+        session_secret="s" * 32,
+    )
+    provider = providers.build(
+        "fill", tmp_path, repeat=repeat, settings=settings, live_factory=lambda _: inner
+    )
+    return provider, inner
+
+
+async def test_fill_gives_a_recorded_answer_without_asking_the_service(tmp_path: Path) -> None:
+    request = make_llm_request()
+    write_cassette(tmp_path, request, _result())
+    provider, inner = _fill(tmp_path)
+
+    found = await provider.recorded(request)
+
+    assert found is not None
+    assert found.data == {"amount": "8000"}
+    assert inner.requests == 0
+
+
+async def test_fill_has_no_answer_for_a_request_with_no_recording(tmp_path: Path) -> None:
+    provider, _ = _fill(tmp_path)
+
+    assert await provider.recorded(make_llm_request()) is None
+
+
+async def test_fill_has_no_answer_for_a_damaged_recording_and_leaves_the_file(
+    tmp_path: Path,
+) -> None:
+    request = make_llm_request()
+    path = tmp_path / f"{request_key(request)}.json"
+    path.write_text("{not json", encoding="utf-8")
+    provider, _ = _fill(tmp_path)
+
+    assert await provider.recorded(request) is None
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+async def test_fill_records_what_the_service_answers_for_a_missing_request(
+    tmp_path: Path,
+) -> None:
+    provider, inner = _fill(tmp_path)
+    request = make_llm_request()
+
+    await provider.generate(request)
+
+    assert inner.requests == 1
+    assert (await providers.build("replay", tmp_path).generate(request)).data == {"amount": "8000"}
+
+
+async def test_fill_reads_a_repeat_from_its_own_folder(tmp_path: Path) -> None:
+    request = make_llm_request()
+    write_cassette(tmp_path / "r2", request, _result())
+
+    first, _ = _fill(tmp_path)
+    second, _ = _fill(tmp_path, repeat=2)
+
+    assert await first.recorded(request) is None
+    assert await second.recorded(request) is not None
+
+
+async def test_live_and_replay_answer_nothing_from_recordings_first(tmp_path: Path) -> None:
+    request = make_llm_request()
+    write_cassette(tmp_path, request, _result())
+    provider, _, _ = _live(tmp_path)
+
+    assert await provider.recorded(request) is None
+    assert await providers.build("replay", tmp_path).recorded(request) is None
+
+
+async def test_a_recorded_request_under_a_fill_budget_takes_no_call_and_no_pace(
+    tmp_path: Path,
+) -> None:
+    request = make_llm_request()
+    write_cassette(tmp_path, request, _result())
+    tracker, inner = _fill(tmp_path)
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    budget = CallBudget(1, providers.CallPace(1, clock=lambda: 0.0, sleep=sleep))
+    provider = Budgeted(inner, budget, tracker)
+
+    for _ in range(3):
+        assert (await provider.generate(request)).data == {"amount": "8000"}
+
+    assert (budget.used, budget.refused, inner.requests, waits) == (0, 0, 0, [])
+
+
+async def test_a_request_with_no_recording_goes_to_the_service_and_takes_a_call(
+    tmp_path: Path,
+) -> None:
+    tracker, inner = _fill(tmp_path)
+    budget = CallBudget(1)
+    provider = Budgeted(inner, budget, tracker)
+
+    await provider.generate(make_llm_request())
+    with pytest.raises(CallBudgetReached):
+        await provider.generate(make_llm_request(purpose="judge"))
+
+    assert (budget.used, budget.refused, inner.requests) == (1, 1, 1)
+
+
+async def test_a_budget_notes_by_scope_which_requests_had_a_recording(tmp_path: Path) -> None:
+    known = make_llm_request()
+    write_cassette(tmp_path, known, _result())
+    tracker, inner = _fill(tmp_path)
+    budget = CallBudget(0)
+    provider = Budgeted(inner, budget, tracker)
+
+    tracker.enter("case-1")
+    await provider.generate(known)
+    with pytest.raises(CallBudgetReached):
+        await provider.generate(make_llm_request(purpose="judge"))
+    tracker.enter("case-2")
+    with pytest.raises(CallBudgetReached):
+        await provider.generate(make_llm_request(purpose="judge"))
+
+    assert dict(budget.recorded) == {"case-1": 1}
+    assert dict(budget.unrecorded) == {"case-1": 1, "case-2": 1}
+
+
+def test_the_calls_a_fill_still_needs_are_the_requests_with_no_recording() -> None:
+    budget = CallBudget(0)
+    budget.note("a", recorded=True)
+    budget.note("a", recorded=False)
+    budget.note("b", recorded=False)
+    budget.note("b", recorded=False)
+
+    assert budget.missing() == 3
+
+
+def test_a_case_that_lacks_a_recording_may_need_the_rest_of_its_calls() -> None:
+    budget = CallBudget(0)
+    for _ in range(2):
+        budget.note("a", recorded=True)
+    budget.note("a", recorded=False)
+    budget.note("b", recorded=False)
+    budget.note("c", recorded=True)
+
+    # a: 7 at most, 2 recorded, so up to 5; b: up to 7; c lacks nothing.
+    assert budget.missing(lambda scope: 7) == 12
+
+
+def test_a_case_never_needs_fewer_calls_than_the_requests_seen_missing() -> None:
+    budget = CallBudget(0)
+    for _ in range(3):
+        budget.note("a", recorded=False)
+
+    assert budget.missing(lambda scope: 1) == 3

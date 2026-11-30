@@ -79,7 +79,13 @@ from proofmatch.seed.generator import (
 from proofmatch.seed.loader import load_catalog
 from proofmatch_evals import providers
 from proofmatch_evals.meta import Mode
-from proofmatch_evals.providers import Budgeted, CallBudget, MissTracker, Scoped
+from proofmatch_evals.providers import (
+    Budgeted,
+    CallBudget,
+    MissTracker,
+    Scoped,
+    answered_from_recording,
+)
 
 __all__ = [
     "EVAL_DATABASE",
@@ -146,9 +152,14 @@ class ExplainerFactory(Protocol):
     ) -> Explainer: ...
 
 
+def _calls_the_service(mode: Mode) -> bool:
+    """Whether a pass of ``mode`` may call the real service: live, and fill for what is missing."""
+    return mode in ("live", "fill")
+
+
 def default_wait_s(mode: Mode) -> float:
     """How long one run may take before it counts as timed out."""
-    return _LIVE_WAIT_S if mode == "live" else _REPLAY_WAIT_S
+    return _LIVE_WAIT_S if _calls_the_service(mode) else _REPLAY_WAIT_S
 
 
 def _swapped(base_url: str, name: str) -> str:
@@ -348,7 +359,7 @@ def log_database(mode: Mode, database: str, given: str | None) -> str:
         if _NAME.fullmatch(given) is None:
             raise ValueError(f"{given!r} is not an eval database name")
         return given
-    if mode == "live" and database != EVAL_DATABASE:
+    if _calls_the_service(mode) and database != EVAL_DATABASE:
         return EVAL_DATABASE
     return database
 
@@ -887,7 +898,10 @@ def _wired(
         metered=live,
     )
     # The budget is asked first, so a call the run did not agree to is neither sent nor logged.
-    llm: LLMProvider = guard if budget is None else Budgeted(guard, budget)
+    # A request that has a recording is answered from it, before the budget and the guard.
+    llm: LLMProvider = (
+        guard if budget is None and not provider.fills else Budgeted(guard, budget, provider)
+    )
     executor = InProcessRunExecutor(
         RunOrchestrator(
             repository=repository,
@@ -947,7 +961,8 @@ async def open(
 
     Offline builds only retrieval; replay and live also build the whole request path, with the
     model from ``provider`` or else from ``providers.build`` over ``cassettes``, and closing the
-    stack closes it. A live pass is metered against the daily cap, counted over every database
+    stack closes it. A live pass (and a fill pass, which answers a request that has a recording
+    from it before anything else) is metered against the daily cap, counted over every database
     that shares it (``quota`` names them; the application's and both eval databases by default),
     and held to ``budget`` when one is given. Its calls are logged by ``log_database``: in the
     normal eval database when ``database`` is rebuilt, so a rebuild loses no record of the day's
@@ -1004,8 +1019,8 @@ async def open(
                 retriever,
                 embedder,
                 model,
-                live=mode == "live",
-                provider_name=_LIVE_PROVIDER if mode == "live" else mode,
+                live=_calls_the_service(mode),
+                provider_name=_LIVE_PROVIDER if _calls_the_service(mode) else mode,
                 explainer=explainer,
                 calls=(
                     _daily_log(
@@ -1015,10 +1030,10 @@ async def open(
                         quota,
                         unlinked=log_name != database,
                     )
-                    if mode == "live"
+                    if _calls_the_service(mode)
                     else SqlLlmCallLog(log_engine or engine)
                 ),
-                budget=budget if mode == "live" else None,
+                budget=budget if _calls_the_service(mode) else None,
             )
             closers = (simulator,)
         stack = EvalStack(
@@ -1066,9 +1081,11 @@ class _Metered:
         return self._tracker.missed(scope)
 
     async def generate(self, request: StructuredRequest) -> StructuredResult:
-        if self._budget is not None:
-            # Asked first, so a call the run did not agree to is neither sent nor logged.
-            await self._budget.admit()
+        # Asked first, so a call the run did not agree to is neither sent nor logged, and a
+        # request that has a recording is answered from it without either.
+        found = await answered_from_recording(self._tracker, self._budget, request)
+        if found is not None:
+            return found
         return await self._guard.generate(request)
 
 
@@ -1086,8 +1103,10 @@ async def metered(
 
     Replay hands ``tracker`` back as it is. A live pass puts it behind the daily cap, counted
     over every database that shares it (``quota``), and held to ``budget`` when one is given,
-    with every call logged in ``database``, which is created and migrated when missing. Offline
-    has no model. Raises ``StackUnavailable`` when the database cannot be reached.
+    with every call logged in ``database``, which is created and migrated when missing. A fill
+    pass is a live one that answers a request which has a recording from it, ahead of the budget,
+    the cap and the log. Offline has no model. Raises ``StackUnavailable`` when the database
+    cannot be reached.
     """
     if mode == "offline":
         raise providers.ModeNotSupported(providers.NEEDS_MODEL)

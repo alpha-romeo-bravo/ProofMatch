@@ -21,7 +21,7 @@ so the case is named in the notes and left out of the rates.
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -47,6 +47,7 @@ __all__ = [
     "parse_case",
     "question_key",
     "run",
+    "scope_calls",
 ]
 
 NAME: Final = "followup"
@@ -276,6 +277,11 @@ def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = [parse_case(case) for case in dataset.cases]
     return len(cases) * (scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS)
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one case can make: a matched run and a question."""
+    return lambda scope: scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:

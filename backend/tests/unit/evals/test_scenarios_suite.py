@@ -513,3 +513,7 @@ async def test_a_run_that_could_not_use_a_model_answer_is_an_unusable_answer(
     assert _counts(section, "unusable answers") == (1, 2)
     assert _counts(section, "runs degraded") == (2, 2)
     assert section.failures == []
+
+
+def test_a_scenario_can_make_the_calls_of_a_matched_run() -> None:
+    assert scenarios.scope_calls(DATASETS)("scenario-01") == scenarios.MATCHED_RUN_CALLS

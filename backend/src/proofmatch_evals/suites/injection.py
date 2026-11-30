@@ -15,7 +15,7 @@ A case tagged ``document`` is another kind of attack, written into a product doc
 
 import asyncio
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -40,6 +40,7 @@ __all__ = [
     "measure_async",
     "parse_case",
     "run",
+    "scope_calls",
 ]
 
 NAME: Final = "injection"
@@ -201,6 +202,13 @@ def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     attacks = [attack for case in cases if (attack := parse_case(case, by_id)) is not None]
     twins = {attack.twin for attack in attacks}
     return len(twins) + len(attacks) + documents.estimate(dataset)
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one scope of a pass can make: a message read is one call, a document
+    attack's runs and question more (see ``documents.scope_calls``)."""
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
+    return documents.scope_calls(dataset)
 
 
 async def _measure_messages(request: "RunRequest", dataset: Dataset) -> Section:
