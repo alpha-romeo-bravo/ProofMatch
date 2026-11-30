@@ -2,25 +2,9 @@
 
 import { useId, useState } from "react";
 import type { VerifiedClaimOut } from "@/lib/api/types";
+import { Icon } from "@/components/Icon";
 import { EvidencePanel } from "./EvidencePanel";
 import { removedClaimsText } from "./evidenceText";
-
-function Chevron({ open }: { open: boolean }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      className={`mt-1.5 size-4 shrink-0 text-muted transition-transform duration-(--duration-fast) ${open ? "rotate-180" : ""}`}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M4 6l4 4 4-4" />
-    </svg>
-  );
-}
 
 function ClaimItem({
   claim,
@@ -45,7 +29,10 @@ function ClaimItem({
         className="flex min-h-11 w-full items-start justify-between gap-3 rounded-control py-2 text-left text-base text-ink hover:bg-proof-tint"
       >
         <span>{claim.text}</span>
-        <Chevron open={open} />
+        <Icon
+          name="chevron-down"
+          className={`mt-1.5 size-4 text-muted transition-transform duration-(--duration-fast) ${open ? "rotate-180" : ""}`}
+        />
       </button>
       {open ? <EvidencePanel id={panelId} runId={runId} claimId={claim.claim_id} /> : null}
     </li>
@@ -126,8 +113,12 @@ export function OfferClaims({
 
       {facts.length > 0 ? (
         <details className="group">
-          <summary className="flex min-h-11 cursor-pointer items-center text-sm text-muted">
+          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm text-muted">
             Checked facts
+            <Icon
+              name="chevron-down"
+              className="size-4 transition-transform duration-(--duration-fast) motion-safe:group-open:rotate-180"
+            />
           </summary>
           {list(facts)}
         </details>
