@@ -4,7 +4,10 @@ from typing import Any
 
 import pytest
 
+from proofmatch.adapters.llm.fake import FakeLLMProvider
+from proofmatch.config.settings import Settings
 from proofmatch_evals import stack
+from proofmatch_evals.providers import MissTracker, ModeNotSupported
 from proofmatch_evals.stack import StackUnavailable
 
 pytestmark = pytest.mark.anyio
@@ -119,3 +122,114 @@ def test_the_default_wait_is_longer_for_a_live_run_than_for_a_replay() -> None:
     assert stack.default_wait_s("live") == 120
     assert stack.default_wait_s("replay") == 30
     assert stack.default_wait_s("offline") == 30
+
+
+def test_a_snapshot_keeps_the_ranking_and_the_text_of_every_shown_claim() -> None:
+    offer = {
+        "quote_id": "q1",
+        "partner_key": "brindlewick",
+        "apr": "12.500",
+        "term_months": 36,
+        "monthly_payment_cents": 30000,
+    }
+    snapshot = _snapshot(
+        _event("offers.ranked", {"offers": [offer]}),
+        _event(
+            "explanation.verified",
+            {
+                "quote_id": "q1",
+                "claims": [
+                    {"kind": "fact", "text": "The APR is 12.500%.", "field_ref": "quote.apr"},
+                    {"kind": "term", "text": "Funds arrive fast.", "chunk_id": "c-1"},
+                ],
+            },
+        ),
+    )
+
+    facts = stack.read_snapshot(snapshot)
+
+    assert facts.ranking == (stack.RankedOffer("q1", "brindlewick", "12.500", 36, 30000),)
+    assert facts.claims == (
+        stack.ShownClaim("q1", "fact", "The APR is 12.500%.", "quote.apr", None),
+        stack.ShownClaim("q1", "term", "Funds arrive fast.", None, "c-1"),
+    )
+
+
+def test_the_injection_database_is_an_eval_database_of_its_own() -> None:
+    assert stack.INJECTION_DATABASE == "proofmatch_eval_injection"
+    assert len({stack.INJECTION_DATABASE, stack.EVAL_DATABASE}) == 2
+    assert stack.database_url(BASE, stack.INJECTION_DATABASE).endswith("/proofmatch_eval_injection")
+
+
+async def test_the_normal_eval_database_is_never_rebuilt() -> None:
+    with pytest.raises(ValueError, match="rebuilt"):
+        async with stack.open("offline", database=stack.EVAL_DATABASE, rebuild=True):
+            pytest.fail("the stack must not open")
+
+
+def _settings(cap: int = 100) -> Settings:
+    return Settings(
+        _env_file=None,
+        env="test",
+        database_url=BASE,
+        redis_url="redis://localhost:6379/0",
+        partner_sim_url="http://localhost:8100",
+        session_secret="s" * 32,
+        llm_daily_call_cap=cap,
+    )
+
+
+def test_the_daily_quota_is_shared_by_the_app_and_both_eval_databases() -> None:
+    assert stack.daily_databases(_settings()) == (
+        "proofmatch",
+        "proofmatch_eval",
+        "proofmatch_eval_injection",
+    )
+
+
+async def test_the_calls_left_are_the_cap_less_the_calls_of_every_database() -> None:
+    used = {"proofmatch": 10, "proofmatch_eval": 5, "proofmatch_eval_injection": 3}
+    asked: list[str] = []
+
+    async def count(settings: Settings, name: str) -> int:
+        asked.append(name)
+        return used[name]
+
+    assert await stack.calls_left(_settings(100), count=count) == 82
+    assert asked == list(used)
+
+
+async def test_the_calls_left_never_go_below_zero() -> None:
+    async def count(settings: Settings, name: str) -> int:
+        return 40
+
+    assert await stack.calls_left(_settings(100), count=count) == 0
+
+
+async def test_a_database_that_cannot_be_read_refuses_the_count() -> None:
+    async def count(settings: Settings, name: str) -> int:
+        if name == "proofmatch_eval_injection":
+            raise StackUnavailable("the eval database is not reachable")
+        return 0
+
+    with pytest.raises(StackUnavailable):
+        await stack.calls_left(_settings(100), count=count)
+
+
+async def test_a_replay_pass_hands_the_provider_back_as_it_is() -> None:
+    tracker = MissTracker(FakeLLMProvider({}))
+
+    async with stack.metered("replay", tracker) as provider:
+        assert provider is tracker
+
+
+async def test_an_offline_pass_has_no_model_to_meter() -> None:
+    with pytest.raises(ModeNotSupported, match="needs replay or live"):
+        async with stack.metered("offline", MissTracker(FakeLLMProvider({}))):
+            pytest.fail("nothing to meter")
+
+
+@pytest.mark.parametrize("name", ["proofmatch", "proofmatch_test", "postgres", "proofmatch_eval"])
+async def test_only_a_disposable_eval_database_can_be_dropped(name: str) -> None:
+    with pytest.raises(ValueError, match="cannot be dropped"):
+        await stack._drop_database("postgresql+asyncpg://user@127.0.0.1:1/x", name)

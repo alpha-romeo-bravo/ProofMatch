@@ -1,6 +1,7 @@
 """The judge calibration suite: how often the judge agrees with a person's label."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 from proofmatch.adapters.llm.fake import FakeLLMProvider
 from proofmatch.adapters.llm.replay import RecordingLLMProvider
 from proofmatch.application.ports import StructuredRequest
-from proofmatch_evals import providers
+from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
@@ -396,3 +397,79 @@ def test_the_shipped_dataset_has_no_recordings_in_an_empty_folder(tmp_path: Path
 
     total = len(dataset.cases)
     assert section.failures == [f"judge: {total} of {total} cases not recorded"]
+
+
+def test_the_estimate_is_one_call_for_each_group_of_claims() -> None:
+    dataset = load_dataset(DATASETS / "judge.jsonl")
+    prepared = [judge.prepare(case, CORPUS) for case in dataset.cases]
+
+    assert judge.estimate(DATASETS) == len(judge.batches(prepared))
+
+
+def test_the_estimate_counts_a_new_group_after_three_claims_of_a_product(tmp_path: Path) -> None:
+    notes = ["alpha", "beta", "gamma", "delta"]
+    cases = [
+        _case(f"j{n}", "supported", f"Late payment fee note {name}.")
+        for n, name in enumerate(notes)
+    ]
+    (tmp_path / "judge.jsonl").write_text(
+        "".join(case.model_dump_json() + "\n" for case in cases), encoding="utf-8"
+    )
+
+    assert judge.estimate(tmp_path) == 2
+
+
+def test_an_estimate_over_a_broken_dataset_raises_its_error(tmp_path: Path) -> None:
+    (tmp_path / "judge.jsonl").write_text("nope\n", encoding="utf-8")
+
+    with pytest.raises(DatasetError, match=r"judge\.jsonl: line 1"):
+        judge.estimate(tmp_path)
+
+
+def test_a_live_pass_judges_through_the_metered_model_and_closes_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "datasets"
+    folder.mkdir()
+    case = _case("j1", "supported", "Late payment fee note alpha.")
+    (folder / "judge.jsonl").write_text(case.model_dump_json() + "\n", encoding="utf-8")
+    closed: list[bool] = []
+
+    async def close() -> None:
+        closed.append(True)
+
+    tracker = MissTracker(
+        FakeLLMProvider({"judge": _judging({"Late payment fee note alpha.": "supported"})}),
+        closer=close,
+    )
+    metered: list[str] = []
+
+    @asynccontextmanager
+    async def fake_metered(mode: str, given: MissTracker, **_: Any) -> AsyncIterator[MissTracker]:
+        metered.append(mode)
+        yield given
+
+    monkeypatch.setattr(providers, "build", lambda mode, folder, **_: tracker)
+    monkeypatch.setattr(stack, "metered", fake_metered)
+
+    section = judge.run(RunRequest("live", 1, folder, tmp_path / "cassettes"))
+
+    assert section.failures == []
+    assert metered == ["live"]
+    assert closed == [True]
+    assert _counts(section, "agreement") == (1, 1)
+
+
+def test_a_database_that_cannot_be_reached_is_one_failure_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def unreachable(*args: Any, **kwargs: Any) -> AsyncIterator[MissTracker]:
+        raise stack.StackUnavailable("the eval database is not reachable")
+        yield MissTracker(FakeLLMProvider({}))
+
+    monkeypatch.setattr(stack, "metered", unreachable)
+
+    section = judge.run(RunRequest("replay", None, DATASETS, tmp_path))
+
+    assert section.failures == ["the eval database is not reachable"]

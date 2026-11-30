@@ -13,7 +13,7 @@ disagreement with ``expected`` is a result, not a failure.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -31,12 +31,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DATASET",
+    "MATCHED_RUN_CALLS",
     "NAME",
     "ParsedCase",
     "estimate",
     "measure",
     "parse_case",
     "run",
+    "spend_notes",
 ]
 
 NAME: Final = "scenarios"
@@ -68,6 +70,8 @@ _ANSWER_FIELDS: Final = frozenset(
 #: Calls a run may make: one extraction, one explanation and a judgment for each of three offers.
 _EXTRACT_CALLS: Final = 1
 _MATCH_CALLS: Final = 1 + 3
+#: The calls a run that finds offers may make.
+MATCHED_RUN_CALLS: Final = _EXTRACT_CALLS + _MATCH_CALLS
 
 
 class Runner(Protocol):
@@ -144,7 +148,8 @@ def _disagreements(case: ParsedCase, outcome: RunOutcome) -> list[str]:
     return found
 
 
-def _spend_notes(outcomes: list[RunOutcome]) -> list[str]:
+def spend_notes(outcomes: Sequence[RunOutcome]) -> list[str]:
+    """What the runs took: their time, the model calls and tokens and the price."""
     runs = len(outcomes)
     calls = sum(o.model_calls for o in outcomes)
     tokens_in = sum(o.input_tokens for o in outcomes)
@@ -211,12 +216,14 @@ async def measure(
     notes = [
         "A run holds its expectations when it ends in the expected status, finds a match or "
         "not as expected, ranks at least the expected number of offers and shows a "
-        "conditional-fee product as expected."
+        "conditional-fee product as expected.",
+        "Scenario expectations check the matching outcome; they were set from one run of the "
+        "rules and are not model accuracy.",
     ]
     notes += not_held[:_MAX_CASES_NAMED]
     if len(not_held) > _MAX_CASES_NAMED:
         notes.append(f"expectation not held: {len(not_held) - _MAX_CASES_NAMED} more not named")
-    notes += _spend_notes([outcomes[item.case_id] for item in recorded])
+    notes += spend_notes([outcomes[item.case_id] for item in recorded])
     return Section(
         title=TITLE,
         rows=rows,

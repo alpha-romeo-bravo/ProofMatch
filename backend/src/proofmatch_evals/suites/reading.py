@@ -9,9 +9,9 @@ from proofmatch.application.extraction import Extraction, Extractor
 from proofmatch.domain.intent_draft import IntentDraft, missing_required
 from proofmatch.domain.redaction import redact
 from proofmatch_evals import providers
-from proofmatch_evals.providers import MissTracker
+from proofmatch_evals.providers import Scoped
 
-__all__ = ["FIELDS", "REQUIRED", "Reading", "read_messages"]
+__all__ = ["FIELDS", "REQUIRED", "Reading", "read_messages", "read_messages_async"]
 
 #: The fields of a stored intent, in the order a report lists them.
 FIELDS: Final = tuple(IntentDraft().to_plain())
@@ -29,9 +29,10 @@ class Reading:
     missing: frozenset[str]
 
 
-async def _read(
-    suite: str, messages: Sequence[tuple[str, str]], provider: MissTracker, model: str
+async def read_messages_async(
+    suite: str, messages: Sequence[tuple[str, str]], provider: Scoped, model: str
 ) -> dict[str, Reading]:
+    """Read each ``(case id, text)``. A message with no recording is noted on ``provider``."""
     extractor = Extractor(provider, model=model)
     readings: dict[str, Reading] = {}
     for case_id, text in messages:
@@ -47,7 +48,7 @@ async def _read(
 
 
 def read_messages(
-    suite: str, messages: Sequence[tuple[str, str]], provider: MissTracker, model: str
+    suite: str, messages: Sequence[tuple[str, str]], provider: Scoped, model: str
 ) -> dict[str, Reading]:
-    """Read each ``(case id, text)``. A message with no recording is noted on ``provider``."""
-    return asyncio.run(_read(suite, messages, provider, model))
+    """``read_messages_async`` for a caller that is not in an event loop."""
+    return asyncio.run(read_messages_async(suite, messages, provider, model))

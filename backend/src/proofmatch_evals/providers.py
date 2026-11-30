@@ -29,6 +29,7 @@ __all__ = [
     "MissTracker",
     "ModeNotSupported",
     "ModelIds",
+    "Scoped",
     "build",
     "model_ids",
     "run_id",
@@ -54,6 +55,14 @@ class LiveProvider(LLMProvider, Protocol):
     """A provider that calls the real service, and holds a client to close afterwards."""
 
     async def aclose(self) -> None: ...
+
+
+class Scoped(LLMProvider, Protocol):
+    """A provider that is told what its requests are for, and can say which had no recording."""
+
+    def enter(self, scope: str) -> None: ...
+
+    def missed(self, scope: str) -> bool: ...
 
 
 class MissTracker:

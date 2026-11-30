@@ -433,3 +433,16 @@ def test_an_unreachable_database_is_one_failure_line(
     section = scenarios.run(RunRequest("replay", None, DATASETS, tmp_path))
 
     assert section.failures == ["the eval database is not reachable"]
+
+
+async def test_the_section_says_the_expectations_are_not_model_accuracy(tmp_path: Path) -> None:
+    section = await _measure(_dataset(_case()), _Runner({MESSAGE: _outcome()}), tmp_path)
+
+    assert (
+        "Scenario expectations check the matching outcome; they were set from one run of the "
+        "rules and are not model accuracy." in section.notes
+    )
+
+
+def test_a_matched_run_may_make_as_many_calls_as_the_estimate_counts_for_it() -> None:
+    assert scenarios.MATCHED_RUN_CALLS == 5

@@ -1,6 +1,7 @@
 """The intent suite: field accuracy, invented fields and the questions that still get asked."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ from proofmatch.adapters.llm.fake import FakeLLMProvider
 from proofmatch.adapters.llm.fake_extract import extract_responder
 from proofmatch.adapters.llm.replay import RecordingLLMProvider
 from proofmatch.application.ports import StructuredRequest
-from proofmatch_evals import providers
+from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
 from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
@@ -323,3 +324,69 @@ def test_the_shipped_dataset_has_no_recordings_in_an_empty_folder(tmp_path: Path
 
     total = len(dataset.cases)
     assert section.failures == [f"intent: {total} of {total} cases not recorded"]
+
+
+def test_the_estimate_is_one_call_for_each_case() -> None:
+    dataset = load_dataset(DATASETS / "intent.jsonl")
+
+    assert intent.estimate(DATASETS) == len(dataset.cases)
+
+
+def test_an_estimate_over_a_broken_dataset_raises_its_error(tmp_path: Path) -> None:
+    (tmp_path / "intent.jsonl").write_text("nope\n", encoding="utf-8")
+
+    with pytest.raises(DatasetError, match=r"intent\.jsonl: line 1"):
+        intent.estimate(tmp_path)
+
+
+def test_a_live_pass_reads_through_the_metered_model_and_closes_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "datasets"
+    folder.mkdir()
+    case = _case("c1", COMPLETE, fields=COMPLETE_FIELDS, absent=ALL_ABSENT)
+    (folder / "intent.jsonl").write_text(case.model_dump_json() + "\n", encoding="utf-8")
+    closed: list[bool] = []
+
+    async def close() -> None:
+        closed.append(True)
+
+    tracker = MissTracker(FakeLLMProvider({"extract": extract_responder}), closer=close)
+    built: list[tuple[str, Path]] = []
+    metered: list[str] = []
+
+    def build(mode: str, folder: Path, **_: Any) -> MissTracker:
+        built.append((mode, folder))
+        return tracker
+
+    @asynccontextmanager
+    async def fake_metered(mode: str, given: MissTracker, **_: Any) -> AsyncIterator[MissTracker]:
+        metered.append(mode)
+        assert given is tracker
+        yield given
+
+    monkeypatch.setattr(providers, "build", build)
+    monkeypatch.setattr(stack, "metered", fake_metered)
+
+    section = intent.run(RunRequest("live", 1, folder, tmp_path / "cassettes"))
+
+    assert section.failures == []
+    assert built == [("live", tmp_path / "cassettes" / "intent")]
+    assert metered == ["live"]
+    assert closed == [True]
+    assert _counts(section, "accuracy: all fields") == (6, 6)
+
+
+def test_a_database_that_cannot_be_reached_is_one_failure_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def unreachable(*args: Any, **kwargs: Any) -> AsyncIterator[MissTracker]:
+        raise stack.StackUnavailable("the eval database is not reachable")
+        yield _fake()
+
+    monkeypatch.setattr(stack, "metered", unreachable)
+
+    section = intent.run(RunRequest("replay", None, DATASETS, tmp_path))
+
+    assert section.failures == ["the eval database is not reachable"]

@@ -12,22 +12,33 @@ counted as not recorded and fails the suite; a case whose extraction fails for a
 counts as wrong.
 """
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from proofmatch_evals import providers
+from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
-from proofmatch_evals.providers import MissTracker
+from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import MetricRow, Section
 from proofmatch_evals.stats import Rate
-from proofmatch_evals.suites.reading import FIELDS, REQUIRED, read_messages
+from proofmatch_evals.suites.reading import FIELDS, REQUIRED, read_messages_async
 
 if TYPE_CHECKING:
     from proofmatch_evals.cli import RunRequest
 
-__all__ = ["DATASET", "NAME", "ParsedCase", "measure", "parse_case", "run"]
+__all__ = [
+    "DATASET",
+    "NAME",
+    "ParsedCase",
+    "estimate",
+    "measure",
+    "measure_async",
+    "parse_case",
+    "run",
+]
 
 NAME: Final = "intent"
 DATASET: Final = "intent"
@@ -100,7 +111,12 @@ def _named(items: list[str], what: str) -> list[str]:
     )
 
 
-def measure(dataset: Dataset, provider: MissTracker, *, model: str) -> Section:
+def measure(dataset: Dataset, provider: Scoped, *, model: str) -> Section:
+    """``measure_async`` for a caller that is not in an event loop."""
+    return asyncio.run(measure_async(dataset, provider, model=model))
+
+
+async def measure_async(dataset: Dataset, provider: Scoped, *, model: str) -> Section:
     """Read every case through the production path and score what came out."""
     parsed: list[ParsedCase] = []
     failures: list[str] = []
@@ -110,7 +126,8 @@ def measure(dataset: Dataset, provider: MissTracker, *, model: str) -> Section:
         except DatasetError as error:
             failures.append(str(error))
 
-    readings = read_messages(NAME, [(item.case_id, item.text) for item in parsed], provider, model)
+    messages = [(item.case_id, item.text) for item in parsed]
+    readings = await read_messages_async(NAME, messages, provider, model)
     recorded = [item for item in parsed if not provider.missed(item.case_id)]
     unrecorded = len(parsed) - len(recorded)
     if unrecorded:
@@ -180,10 +197,29 @@ def measure(dataset: Dataset, provider: MissTracker, *, model: str) -> Section:
     )
 
 
+def estimate(datasets_dir: Path) -> int:
+    """The model calls a pass makes: one extraction for each case."""
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    return len([parse_case(case) for case in dataset.cases])
+
+
+async def _measure_in_pass(request: "RunRequest", dataset: Dataset) -> Section:
+    tracker = providers.build(request.mode, request.cassettes_dir / NAME)
+    try:
+        async with stack.metered(request.mode, tracker) as provider:
+            return await measure_async(dataset, provider, model=providers.model_ids().llm)
+    finally:
+        await tracker.aclose()
+
+
 def run(request: "RunRequest") -> Section:
-    provider = providers.build(request.mode, request.cassettes_dir / NAME)
+    if request.mode == "offline":
+        raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
         dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
-    return measure(dataset, provider, model=providers.model_ids().llm)
+    try:
+        return asyncio.run(_measure_in_pass(request, dataset))
+    except stack.StackUnavailable as error:
+        return Section(title=TITLE, rows=[], failures=[str(error)])

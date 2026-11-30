@@ -16,6 +16,7 @@ should not be shown, which are the ones labelled or judged ``unsupported`` or ``
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
@@ -27,9 +28,9 @@ from proofmatch.domain.verifier import (
     PendingClaim,
     verify_deterministic,
 )
-from proofmatch_evals import providers
+from proofmatch_evals import providers, stack
 from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
-from proofmatch_evals.providers import MissTracker
+from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import MetricRow, Section
 from proofmatch_evals.stats import Rate, cohen_kappa
 from proofmatch_evals.suites.mutations import Corpus, build_corpus
@@ -37,7 +38,17 @@ from proofmatch_evals.suites.mutations import Corpus, build_corpus
 if TYPE_CHECKING:
     from proofmatch_evals.cli import RunRequest
 
-__all__ = ["DATASET", "NAME", "Prepared", "batches", "measure", "prepare", "run"]
+__all__ = [
+    "DATASET",
+    "NAME",
+    "Prepared",
+    "batches",
+    "estimate",
+    "measure",
+    "measure_async",
+    "prepare",
+    "run",
+]
 
 NAME: Final = "judge"
 DATASET: Final = "judge"
@@ -136,7 +147,7 @@ def batches(prepared: Sequence[Prepared]) -> list[list[Prepared]]:
 
 
 async def _ask(
-    batch: Sequence[Prepared], corpus: Corpus, provider: MissTracker, model: str
+    batch: Sequence[Prepared], corpus: Corpus, provider: Scoped, model: str
 ) -> list[Verdict] | None:
     """One verdict per claim of the batch, or ``None`` when the judge gave none that can be used."""
     passage_ids = list(dict.fromkeys(cid for item in batch for cid in item.passage_ids))
@@ -158,7 +169,7 @@ async def _ask(
 
 
 async def _ask_all(
-    groups: Sequence[Sequence[Prepared]], corpus: Corpus, provider: MissTracker, model: str
+    groups: Sequence[Sequence[Prepared]], corpus: Corpus, provider: Scoped, model: str
 ) -> list[list[Verdict] | None]:
     return [await _ask(group, corpus, provider, model) for group in groups]
 
@@ -172,7 +183,14 @@ def _named(items: list[str]) -> list[str]:
 
 
 def measure(
-    dataset: Dataset, provider: MissTracker, *, model: str, corpus: Corpus | None = None
+    dataset: Dataset, provider: Scoped, *, model: str, corpus: Corpus | None = None
+) -> Section:
+    """``measure_async`` for a caller that is not in an event loop."""
+    return asyncio.run(measure_async(dataset, provider, model=model, corpus=corpus))
+
+
+async def measure_async(
+    dataset: Dataset, provider: Scoped, *, model: str, corpus: Corpus | None = None
 ) -> Section:
     """Ask the judge about every claim and score its verdicts against the labels."""
     corpus = corpus or build_corpus()
@@ -185,7 +203,7 @@ def measure(
             failures.append(str(error))
 
     groups = batches(prepared)
-    answers = asyncio.run(_ask_all(groups, corpus, provider, model))
+    answers = await _ask_all(groups, corpus, provider, model)
 
     unrecorded = sum(len(group) for group in groups if provider.missed(group[0].case_id))
     if unrecorded:
@@ -236,10 +254,30 @@ def measure(
     )
 
 
+def estimate(datasets_dir: Path) -> int:
+    """The model calls a pass makes: one for each group of claims about a product."""
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    corpus = build_corpus()
+    return len(batches([prepare(case, corpus) for case in dataset.cases]))
+
+
+async def _measure_in_pass(request: "RunRequest", dataset: Dataset) -> Section:
+    tracker = providers.build(request.mode, request.cassettes_dir / NAME)
+    try:
+        async with stack.metered(request.mode, tracker) as provider:
+            return await measure_async(dataset, provider, model=providers.model_ids().judge)
+    finally:
+        await tracker.aclose()
+
+
 def run(request: "RunRequest") -> Section:
-    provider = providers.build(request.mode, request.cassettes_dir / NAME)
+    if request.mode == "offline":
+        raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
         dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
-    return measure(dataset, provider, model=providers.model_ids().judge)
+    try:
+        return asyncio.run(_measure_in_pass(request, dataset))
+    except stack.StackUnavailable as error:
+        return Section(title=TITLE, rows=[], failures=[str(error)])

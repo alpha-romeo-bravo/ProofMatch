@@ -16,6 +16,7 @@ from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import Report, Section, write_report
 from proofmatch_evals.stack import StackUnavailable, calls_left_today
 from proofmatch_evals.suites import (
+    followup,
     injection,
     intent,
     invariance,
@@ -69,9 +70,16 @@ SUITES: dict[str, Suite] = {
         Suite(redaction.NAME, redaction.run),
         Suite(mutations.NAME, mutations.run),
         Suite(invariance.NAME, invariance.run),
-        Suite(intent.NAME, intent.run, needs_model=True),
-        Suite(judge.NAME, judge.run, needs_model=True),
-        Suite(injection.NAME, injection.run, needs_model=True),
+        Suite(intent.NAME, intent.run, live=True, needs_model=True, estimate=intent.estimate),
+        Suite(judge.NAME, judge.run, live=True, needs_model=True, estimate=judge.estimate),
+        Suite(
+            injection.NAME,
+            injection.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=injection.estimate,
+        ),
         Suite(
             scenarios.NAME,
             scenarios.run,
@@ -79,6 +87,14 @@ SUITES: dict[str, Suite] = {
             needs_model=True,
             needs_database=True,
             estimate=scenarios.estimate,
+        ),
+        Suite(
+            followup.NAME,
+            followup.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=followup.estimate,
         ),
         Suite(retrieval.NAME, retrieval.run, needs_database=True),
     )
