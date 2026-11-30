@@ -151,6 +151,10 @@ def test_evidence_with_a_redaction_placeholder_is_dropped() -> None:
         ("8K", 800_000),
         ("8.5k", 850_000),
         ("8 thousand", 800_000),
+        ("3 grand", 300_000),
+        ("2.5 grand", 250_000),
+        ("3 Grand", 300_000),
+        ("$3 grand", 300_000),
         ("$4,000.50", 400_050),
         ("about $12,500 or so.", 1_250_000),
         ("$0", 0),
@@ -177,6 +181,11 @@ def test_money_that_is_not_exactly_one_number_is_refused(text: str) -> None:
 
 def test_a_k_inside_a_word_is_not_thousands() -> None:
     assert parse_money_cents("4 kids") == 400
+
+
+def test_grand_inside_a_word_is_not_thousands() -> None:
+    assert parse_money_cents("4 grandchildren") == 400
+    assert parse_money_cents("2 grandma") == 200
 
 
 def test_the_value_comes_from_the_evidence_not_from_the_model() -> None:
