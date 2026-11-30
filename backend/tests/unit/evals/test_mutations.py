@@ -441,3 +441,25 @@ def test_every_shipped_base_resolves_and_each_operator_applies_to_several() -> N
     assert evaluation.bases == len(dataset.cases)
     for outcome in evaluation.outcomes:
         assert outcome.applicable >= 3, outcome.name
+
+
+def test_the_corpus_names_the_quote_and_passages_of_each_product() -> None:
+    corpus = mutations.build_corpus()
+
+    chunk_ids = corpus.passages_of("brindlewick-first-step")
+    quote_id = corpus.quote_id_of("brindlewick-first-step")
+
+    assert chunk_ids is not None
+    assert quote_id is not None
+    product = corpus.context.quotes[quote_id]
+    assert len(chunk_ids) > 1
+    assert {corpus.context.chunks[chunk_id].product_version_id for chunk_id in chunk_ids} == {
+        product
+    }
+
+
+def test_the_corpus_has_nothing_for_an_unknown_product() -> None:
+    corpus = mutations.build_corpus()
+
+    assert corpus.passages_of("no-such-product") is None
+    assert corpus.quote_id_of("no-such-product") is None

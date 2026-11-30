@@ -253,6 +253,16 @@ class Corpus:
     context: VerificationContext
     _products: Mapping[str, _ProductPassages]
 
+    def passages_of(self, product: str) -> tuple[uuid.UUID, ...] | None:
+        """The ids of the product's passages in the context, in document order."""
+        entry = self._products.get(product)
+        return None if entry is None else entry.chunk_ids
+
+    def quote_id_of(self, product: str) -> uuid.UUID | None:
+        """The id a draft about the product cites as its quote."""
+        entry = self._products.get(product)
+        return None if entry is None else entry.quote_id
+
     def base(self, case: EvalCase) -> MutationBase:
         """Turn a case into a draft. A case that cannot be resolved is a ``DatasetError``."""
         kind = case.input.get("kind")

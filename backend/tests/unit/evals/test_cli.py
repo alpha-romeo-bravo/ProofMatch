@@ -8,6 +8,7 @@ import pytest
 
 from proofmatch_evals import cli
 from proofmatch_evals.cases import Dataset
+from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import MetricRow, Section
 from proofmatch_evals.stats import Rate
 
@@ -38,13 +39,28 @@ def _passing(title: str = "Extraction") -> Section:
     return Section(title=title, rows=[MetricRow("amount", Rate(3, 4))])
 
 
-def test_the_offline_suites_are_registered_in_order_and_none_supports_live() -> None:
-    assert list(cli.SUITES) == ["redaction", "mutations", "invariance"]
+def test_the_suites_are_registered_in_order_and_none_supports_live() -> None:
+    assert list(cli.SUITES) == [
+        "redaction",
+        "mutations",
+        "invariance",
+        "intent",
+        "judge",
+        "injection",
+    ]
     assert [suite.name for suite in cli.SUITES.values()] == list(cli.SUITES)
     assert not any(suite.live for suite in cli.SUITES.values())
 
 
-def test_the_registered_suites_run_offline_and_the_run_passes(tmp_path: Path) -> None:
+def test_the_suites_that_need_a_model_are_the_ones_that_cannot_run_offline() -> None:
+    assert [name for name, suite in cli.SUITES.items() if suite.needs_model] == [
+        "intent",
+        "judge",
+        "injection",
+    ]
+
+
+def test_the_offline_suites_run_offline_and_the_run_passes(tmp_path: Path) -> None:
     assert cli.main(["run", "--mode", "offline", "--out", str(tmp_path)], now=NOW) == 0
 
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
@@ -247,3 +263,66 @@ def test_the_module_entry_point_runs_the_command(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "latest.md").is_file()
+
+
+def test_offline_by_default_skips_the_suites_that_need_a_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, modelled = _Recorder(_passing("Plain")), _Recorder(_passing("Modelled"))
+    monkeypatch.setattr(
+        cli,
+        "SUITES",
+        {
+            "plain": cli.Suite("plain", plain.suite("plain").run),
+            "modelled": cli.Suite("modelled", modelled.suite("modelled").run, needs_model=True),
+        },
+    )
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+    assert len(plain.requests) == 1
+    assert modelled.requests == []
+
+
+def test_replay_runs_every_suite_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, modelled = _Recorder(_passing("Plain")), _Recorder(_passing("Modelled"))
+    monkeypatch.setattr(
+        cli,
+        "SUITES",
+        {
+            "plain": cli.Suite("plain", plain.suite("plain").run),
+            "modelled": cli.Suite("modelled", modelled.suite("modelled").run, needs_model=True),
+        },
+    )
+
+    assert cli.main(["run", "--mode", "replay", "--out", str(tmp_path)], now=NOW) == 0
+
+    assert len(plain.requests) == len(modelled.requests) == 1
+
+
+def test_a_named_suite_that_needs_a_model_fails_offline_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusing = _Recorder(ModeNotSupported("needs replay or live mode"))
+    _install(monkeypatch, ("intent", refusing))
+
+    code = cli.main(["run", "--suite", "intent", "--out", str(tmp_path)], now=NOW)
+
+    assert code == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["sections"][0]["failures"] == ["intent: needs replay or live mode"]
+
+
+def test_the_models_a_suite_measured_are_recorded_in_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    section = Section(title="Judging", rows=[], models={"judge": "model-j"})
+    other = Section(title="Intent", rows=[], models={"llm": "model-l"})
+    _install(monkeypatch, ("judging", _Recorder(section)), ("intent", _Recorder(other)))
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["meta"]["models"] == {"judge": "model-j", "llm": "model-l"}

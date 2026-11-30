@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from proofmatch_evals.stats import Interval, Rate, mcnemar_exact, wilson
+from proofmatch_evals.stats import Interval, Rate, cohen_kappa, mcnemar_exact, wilson
 
 
 def test_no_successes_in_a_hundred_has_a_small_upper_bound() -> None:
@@ -87,3 +87,47 @@ def test_mcnemar_known_value() -> None:
 def test_mcnemar_refuses_negative_counts() -> None:
     with pytest.raises(ValueError, match="counts"):
         mcnemar_exact(-1, 3)
+
+
+def _pairs(table: dict[tuple[str, str], int]) -> list[tuple[str, str]]:
+    return [pair for pair, count in table.items() for _ in range(count)]
+
+
+def test_kappa_worked_example() -> None:
+    # 50 items. Agreement is (20 + 15) / 50 = 0.7. By chance, "yes" from both is
+    # (25 / 50) * (30 / 50) = 0.3 and "no" from both is (25 / 50) * (20 / 50) = 0.2, so 0.5.
+    pairs = _pairs(
+        {("yes", "yes"): 20, ("yes", "no"): 5, ("no", "yes"): 10, ("no", "no"): 15},
+    )
+
+    assert cohen_kappa(pairs) == pytest.approx(0.4)
+
+
+def test_kappa_of_perfect_agreement_is_one() -> None:
+    pairs = _pairs({("a", "a"): 6, ("b", "b"): 4, ("c", "c"): 2})
+
+    assert cohen_kappa(pairs) == pytest.approx(1.0)
+
+
+def test_kappa_of_agreement_no_better_than_chance_is_zero() -> None:
+    pairs = _pairs({("yes", "yes"): 9, ("yes", "no"): 21, ("no", "yes"): 3, ("no", "no"): 7})
+
+    assert cohen_kappa(pairs) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_kappa_below_chance_is_negative() -> None:
+    assert cohen_kappa([("a", "b"), ("b", "a")]) == pytest.approx(-1.0)
+
+
+def test_kappa_with_three_labels() -> None:
+    pairs = _pairs(
+        {("a", "a"): 5, ("a", "b"): 1, ("b", "b"): 3, ("b", "c"): 1, ("c", "c"): 2, ("c", "a"): 2}
+    )
+
+    # agreement 10/14; chance (6*7 + 4*4 + 4*3) / 14**2 = 70 / 196
+    assert cohen_kappa(pairs) == pytest.approx((10 / 14 - 70 / 196) / (1 - 70 / 196))
+
+
+def test_kappa_is_undefined_without_pairs_or_with_one_label_throughout() -> None:
+    assert cohen_kappa([]) is None
+    assert cohen_kappa([("yes", "yes"), ("yes", "yes")]) is None

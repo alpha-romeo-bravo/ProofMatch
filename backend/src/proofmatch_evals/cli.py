@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
+from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import Report, Section, write_report
-from proofmatch_evals.suites import invariance, mutations, redaction
+from proofmatch_evals.suites import injection, intent, invariance, judge, mutations, redaction
 
 __all__ = ["DEFAULT_OUT", "REPO_ROOT", "SUITES", "RunRequest", "Suite", "main"]
 
@@ -42,6 +43,8 @@ class Suite:
     run: Callable[[RunRequest], Section]
     #: Whether the suite can make real model calls.
     live: bool = False
+    #: Whether the suite needs a model's answers, so it cannot run offline.
+    needs_model: bool = False
 
 
 #: The suites by name, in the order they run.
@@ -51,6 +54,9 @@ SUITES: dict[str, Suite] = {
         Suite(redaction.NAME, redaction.run),
         Suite(mutations.NAME, mutations.run),
         Suite(invariance.NAME, invariance.run),
+        Suite(intent.NAME, intent.run, needs_model=True),
+        Suite(judge.NAME, judge.run, needs_model=True),
+        Suite(injection.NAME, injection.run, needs_model=True),
     )
 }
 
@@ -96,6 +102,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _run_suite(suite: Suite, request: RunRequest) -> Section:
     try:
         return suite.run(request)
+    except ModeNotSupported as error:
+        return Section(title=suite.name, rows=[], failures=[f"{suite.name}: {error}"])
     except Exception as error:
         # The exception's message may hold case text, so only its type is recorded.
         return Section(
@@ -118,9 +126,13 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
     if unknown:
         known = ", ".join(SUITES) or "none"
         return _usage_error(f"unknown suite {', '.join(unknown)} (known: {known})")
-    selected = [SUITES[name] for name in args.suite] if args.suite else list(SUITES.values())
 
     mode: Mode = args.mode
+    if args.suite:
+        selected = [SUITES[name] for name in args.suite]
+    else:
+        # Without a name, offline runs every suite that does not need a model's answers.
+        selected = [s for s in SUITES.values() if mode != "offline" or not s.needs_model]
     if mode == "live":
         if args.planned_calls is None:
             return _usage_error("live mode needs --planned-calls")
@@ -138,7 +150,8 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
     )
     sections = [_run_suite(suite, request) for suite in selected]
     datasets = [dataset for section in sections for dataset in section.datasets]
-    report = Report(meta=collect_meta(mode, datasets), sections=sections)
+    models = {role: name for section in sections for role, name in section.models.items()}
+    report = Report(meta=collect_meta(mode, datasets, models or None), sections=sections)
     folder = write_report(report, args.out, now or datetime.now(UTC))
     print(folder)
     return EXIT_FAILED if report.failed else EXIT_OK

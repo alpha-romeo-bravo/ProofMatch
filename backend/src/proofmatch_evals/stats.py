@@ -1,9 +1,11 @@
 """Rates with their confidence intervals, and the exact paired test for comparing two runs."""
 
 import math
+from collections import Counter
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 
-__all__ = ["Interval", "Rate", "mcnemar_exact", "wilson"]
+__all__ = ["Interval", "Rate", "cohen_kappa", "mcnemar_exact", "wilson"]
 
 _Z_95 = 1.959964
 
@@ -60,3 +62,22 @@ def mcnemar_exact(b: int, c: int) -> float:
         return 1.0
     tail = sum(math.comb(total, i) for i in range(min(b, c) + 1))
     return min(1.0, (2 * tail) / (1 << total))
+
+
+def cohen_kappa[L: Hashable](pairs: Sequence[tuple[L, L]]) -> float | None:
+    """Cohen's kappa for ``(first rater, second rater)`` labels of the same items.
+
+    It is how far agreement is above what the two raters' own label frequencies would give by
+    chance, as a share of the most that could be above it. ``None`` when there are no pairs or
+    chance agreement is already total (only one label is ever used), where it is undefined.
+    """
+    total = len(pairs)
+    if total == 0:
+        return None
+    observed = sum(first == second for first, second in pairs) / total
+    first_counts = Counter(first for first, _ in pairs)
+    second_counts = Counter(second for _, second in pairs)
+    chance = sum(count * second_counts[label] for label, count in first_counts.items()) / total**2
+    if math.isclose(chance, 1.0):
+        return None
+    return (observed - chance) / (1 - chance)

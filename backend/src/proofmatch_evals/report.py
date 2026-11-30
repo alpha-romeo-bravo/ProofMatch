@@ -40,6 +40,8 @@ class Section:
     datasets: list[Dataset] = field(default_factory=list)
     #: Whether the numbers include cases nobody has reviewed.
     unreviewed: bool = False
+    #: Role (``llm``, ``judge``) to the model id whose answers the section measured.
+    models: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
