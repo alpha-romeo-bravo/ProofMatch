@@ -5,13 +5,15 @@ so a missing recording would pass without anyone noticing; ``MissTracker`` keeps
 every miss (which case, which purpose, never the request) for the suite to count.
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 from uuid import UUID, uuid5
 
+from proofmatch.adapters.llm import GeminiProvider
 from proofmatch.adapters.llm.cassettes import CassetteMiss
-from proofmatch.adapters.llm.replay import ReplayLLMProvider
+from proofmatch.adapters.llm.replay import RecordingLLMProvider, ReplayLLMProvider
 from proofmatch.application.ports import (
     LLMProvider,
     LLMPurpose,
@@ -21,7 +23,16 @@ from proofmatch.application.ports import (
 from proofmatch.config.settings import Settings
 from proofmatch_evals.meta import Mode
 
-__all__ = ["Miss", "MissTracker", "ModeNotSupported", "ModelIds", "build", "model_ids", "run_id"]
+__all__ = [
+    "LiveProvider",
+    "Miss",
+    "MissTracker",
+    "ModeNotSupported",
+    "ModelIds",
+    "build",
+    "model_ids",
+    "run_id",
+]
 
 NEEDS_MODEL: Final = "needs replay or live mode"
 _RUN_NAMESPACE: Final = UUID("0b6f3a52-7c1e-4d8a-9e24-5f1c8d7a3b60")
@@ -39,11 +50,20 @@ class Miss:
     purpose: LLMPurpose
 
 
+class LiveProvider(LLMProvider, Protocol):
+    """A provider that calls the real service, and holds a client to close afterwards."""
+
+    async def aclose(self) -> None: ...
+
+
 class MissTracker:
     """Passes requests to ``inner`` and notes each one it has no recording for."""
 
-    def __init__(self, inner: LLMProvider) -> None:
+    def __init__(
+        self, inner: LLMProvider, *, closer: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         self._inner = inner
+        self._closer = closer
         self._scope = ""
         self.misses: list[Miss] = []
 
@@ -54,6 +74,11 @@ class MissTracker:
     def missed(self, scope: str) -> bool:
         return any(miss.scope == scope for miss in self.misses)
 
+    async def aclose(self) -> None:
+        """Let go of what the provider holds, such as the client of a live service."""
+        if self._closer is not None:
+            await self._closer()
+
     async def generate(self, request: StructuredRequest) -> StructuredResult:
         try:
             return await self._inner.generate(request)
@@ -62,20 +87,34 @@ class MissTracker:
             raise
 
 
-def build(mode: Mode, cassette_dir: Path, *, repeat: int = 0) -> MissTracker:
+def _gemini(settings: Settings) -> LiveProvider:
+    return GeminiProvider(settings)
+
+
+def build(
+    mode: Mode,
+    cassette_dir: Path,
+    *,
+    repeat: int = 0,
+    settings: Settings | None = None,
+    live_factory: Callable[[Settings], LiveProvider] = _gemini,
+) -> MissTracker:
     """The provider for ``mode``.
 
     Replay reads ``cassette_dir``, or ``cassette_dir/r<repeat>`` for a suite that sends the same
-    request more than once and records each pass apart. Offline has no model answers, and a live
-    pass needs the eval database to account for its spend.
+    request more than once and records each pass apart. Offline has no model answers. Live calls
+    the service and records each answer in that same folder; its spend is the caller's to limit,
+    by putting a ``SpendGuard`` around the result. ``live_factory`` makes the service provider,
+    so a test never reaches it.
     """
     if repeat < 0:
         raise ValueError("repeat cannot be negative")
     if mode == "offline":
         raise ModeNotSupported(NEEDS_MODEL)
-    if mode == "live":
-        raise NotImplementedError("live runs need the eval database")
     folder = cassette_dir / f"r{repeat}" if repeat else cassette_dir
+    if mode == "live":
+        service = live_factory(settings or Settings())
+        return MissTracker(RecordingLLMProvider(service, folder), closer=service.aclose)
     return MissTracker(ReplayLLMProvider(folder))
 
 

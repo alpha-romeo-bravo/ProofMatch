@@ -10,10 +10,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from proofmatch_evals.cases import DatasetError
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
 from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import Report, Section, write_report
-from proofmatch_evals.suites import injection, intent, invariance, judge, mutations, redaction
+from proofmatch_evals.stack import StackUnavailable, calls_left_today
+from proofmatch_evals.suites import (
+    injection,
+    intent,
+    invariance,
+    judge,
+    mutations,
+    redaction,
+    retrieval,
+    scenarios,
+)
 
 __all__ = ["DEFAULT_OUT", "REPO_ROOT", "SUITES", "RunRequest", "Suite", "main"]
 
@@ -45,6 +56,10 @@ class Suite:
     live: bool = False
     #: Whether the suite needs a model's answers, so it cannot run offline.
     needs_model: bool = False
+    #: Whether the suite needs the eval database, so a run without a name leaves it out offline.
+    needs_database: bool = False
+    #: The most model calls a live pass of the suite may make, read from its dataset.
+    estimate: Callable[[Path], int] | None = None
 
 
 #: The suites by name, in the order they run.
@@ -57,6 +72,15 @@ SUITES: dict[str, Suite] = {
         Suite(intent.NAME, intent.run, needs_model=True),
         Suite(judge.NAME, judge.run, needs_model=True),
         Suite(injection.NAME, injection.run, needs_model=True),
+        Suite(
+            scenarios.NAME,
+            scenarios.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=scenarios.estimate,
+        ),
+        Suite(retrieval.NAME, retrieval.run, needs_database=True),
     )
 }
 
@@ -111,6 +135,24 @@ def _run_suite(suite: Suite, request: RunRequest) -> Section:
         )
 
 
+def _live_refusal(selected: Sequence[Suite], planned: int) -> str | None:
+    """Why a live pass may not start, or ``None``. It prints the number of calls it would make."""
+    try:
+        total = sum(suite.estimate(DATASETS_DIR) for suite in selected if suite.estimate)
+    except DatasetError as error:
+        return str(error)
+    print(f"planned model calls: {total}")
+    if planned != total:
+        return f"--planned-calls must equal the planned model calls ({total})"
+    try:
+        left = calls_left_today()
+    except StackUnavailable as error:
+        return str(error)
+    if total > left:
+        return f"{total} planned model calls are more than the {left} left today"
+    return None
+
+
 def _usage_error(message: str) -> int:
     print(f"proofmatch_evals: error: {message}", file=sys.stderr)
     return EXIT_USAGE
@@ -131,8 +173,13 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
     if args.suite:
         selected = [SUITES[name] for name in args.suite]
     else:
-        # Without a name, offline runs every suite that does not need a model's answers.
-        selected = [s for s in SUITES.values() if mode != "offline" or not s.needs_model]
+        # Without a name, offline runs every suite that needs neither a model's answers nor the
+        # eval database.
+        selected = [
+            s
+            for s in SUITES.values()
+            if mode != "offline" or not (s.needs_model or s.needs_database)
+        ]
     if mode == "live":
         if args.planned_calls is None:
             return _usage_error("live mode needs --planned-calls")
@@ -141,6 +188,9 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         unsupported = [suite.name for suite in selected if not suite.live]
         if unsupported:
             return _usage_error(f"these suites do not support live mode: {', '.join(unsupported)}")
+        refusal = _live_refusal(selected, args.planned_calls)
+        if refusal:
+            return _usage_error(refusal)
 
     request = RunRequest(
         mode=mode,

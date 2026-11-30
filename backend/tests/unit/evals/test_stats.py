@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from proofmatch_evals.stats import Interval, Rate, cohen_kappa, mcnemar_exact, wilson
+from proofmatch_evals.stats import Interval, Rate, cohen_kappa, mcnemar_exact, percentile, wilson
 
 
 def test_no_successes_in_a_hundred_has_a_small_upper_bound() -> None:
@@ -131,3 +131,26 @@ def test_kappa_with_three_labels() -> None:
 def test_kappa_is_undefined_without_pairs_or_with_one_label_throughout() -> None:
     assert cohen_kappa([]) is None
     assert cohen_kappa([("yes", "yes"), ("yes", "yes")]) is None
+
+
+def test_a_percentile_is_the_nearest_rank_of_the_sorted_values() -> None:
+    values = [50, 10, 40, 20, 30]
+
+    assert percentile(values, 50) == 30
+    assert percentile(values, 95) == 50
+    assert percentile(values, 20) == 10
+    assert percentile(values, 100) == 50
+
+
+def test_a_percentile_of_one_value_is_that_value() -> None:
+    assert percentile([7], 50) == percentile([7], 95) == 7
+
+
+def test_a_percentile_of_nothing_is_none() -> None:
+    assert percentile([], 50) is None
+
+
+@pytest.mark.parametrize("q", [0, -1, 101])
+def test_a_percentile_outside_one_to_a_hundred_is_refused(q: int) -> None:
+    with pytest.raises(ValueError, match="percentile"):
+        percentile([1, 2], q)

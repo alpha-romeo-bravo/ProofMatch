@@ -6,7 +6,8 @@ import pytest
 
 from proofmatch.adapters.llm.cassettes import CassetteMiss, write_cassette
 from proofmatch.adapters.llm.fake import FakeLLMProvider
-from proofmatch.application.ports import LLMRefused, StructuredResult
+from proofmatch.application.ports import LLMRefused, StructuredRequest, StructuredResult
+from proofmatch.config.settings import Settings
 from proofmatch_evals import providers
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
 from tests.fakes import make_llm_request
@@ -121,9 +122,74 @@ def test_offline_needs_replay_or_live(tmp_path: Path) -> None:
         providers.build("offline", tmp_path)
 
 
-def test_live_is_not_available_here(tmp_path: Path) -> None:
-    with pytest.raises(NotImplementedError, match="live runs need the eval database"):
-        providers.build("live", tmp_path)
+class _Closable:
+    """Stands in for the live provider: answers every request and notes that it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.requests = 0
+
+    async def generate(self, request: StructuredRequest) -> StructuredResult:
+        self.requests += 1
+        return _result()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _live(tmp_path: Path, repeat: int = 0) -> tuple[MissTracker, list[Settings], _Closable]:
+    seen: list[Settings] = []
+    inner = _Closable()
+
+    def factory(settings: Settings) -> _Closable:
+        seen.append(settings)
+        return inner
+
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        database_url="postgresql+asyncpg://u:p@localhost:5432/d",
+        redis_url="redis://localhost:6379/0",
+        partner_sim_url="http://localhost:8100",
+        session_secret="s" * 32,
+    )
+    provider = providers.build(
+        "live", tmp_path, repeat=repeat, settings=settings, live_factory=factory
+    )
+    assert seen == [settings]
+    return provider, seen, inner
+
+
+async def test_live_asks_the_service_and_records_each_answer(tmp_path: Path) -> None:
+    provider, _, inner = _live(tmp_path)
+    request = make_llm_request()
+
+    answer = await provider.generate(request)
+
+    assert answer.data == {"amount": "8000"}
+    assert inner.requests == 1
+    # What was recorded is what a later replay reads.
+    assert (await providers.build("replay", tmp_path).generate(request)).data == answer.data
+
+
+async def test_live_records_a_repeat_in_its_own_folder(tmp_path: Path) -> None:
+    provider, _, _ = _live(tmp_path, repeat=3)
+    request = make_llm_request()
+    await provider.generate(request)
+
+    assert (await providers.build("replay", tmp_path, repeat=3).generate(request)).data
+
+
+async def test_closing_a_live_provider_closes_the_service_client(tmp_path: Path) -> None:
+    provider, _, inner = _live(tmp_path)
+
+    await provider.aclose()
+
+    assert inner.closed
+
+
+async def test_closing_a_replay_provider_does_nothing(tmp_path: Path) -> None:
+    await providers.build("replay", tmp_path).aclose()
 
 
 def test_the_configured_model_ids_are_the_settings_ones() -> None:

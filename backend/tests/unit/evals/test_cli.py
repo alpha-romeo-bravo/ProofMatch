@@ -1,25 +1,34 @@
 """The command line: exit codes, suite selection and the live-mode guard."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from proofmatch_evals import cli
-from proofmatch_evals.cases import Dataset
+from proofmatch_evals.cases import Dataset, DatasetError
 from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import MetricRow, Section
+from proofmatch_evals.stack import StackUnavailable
 from proofmatch_evals.stats import Rate
 
 NOW = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
 
 
 class _Recorder:
-    def __init__(self, section: Section | Exception, *, live: bool = False) -> None:
+    def __init__(
+        self,
+        section: Section | Exception,
+        *,
+        live: bool = False,
+        estimate: Callable[[Path], int] | None = None,
+    ) -> None:
         self.requests: list[cli.RunRequest] = []
         self.section = section
         self.suite_live = live
+        self.estimate = estimate
 
     def suite(self, name: str) -> cli.Suite:
         def run(request: cli.RunRequest) -> Section:
@@ -28,7 +37,7 @@ class _Recorder:
                 raise self.section
             return self.section
 
-        return cli.Suite(name=name, run=run, live=self.suite_live)
+        return cli.Suite(name=name, run=run, live=self.suite_live, estimate=self.estimate)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, *recorders: tuple[str, _Recorder]) -> None:
@@ -39,7 +48,7 @@ def _passing(title: str = "Extraction") -> Section:
     return Section(title=title, rows=[MetricRow("amount", Rate(3, 4))])
 
 
-def test_the_suites_are_registered_in_order_and_none_supports_live() -> None:
+def test_the_suites_are_registered_in_order() -> None:
     assert list(cli.SUITES) == [
         "redaction",
         "mutations",
@@ -47,9 +56,17 @@ def test_the_suites_are_registered_in_order_and_none_supports_live() -> None:
         "intent",
         "judge",
         "injection",
+        "scenarios",
+        "retrieval",
     ]
     assert [suite.name for suite in cli.SUITES.values()] == list(cli.SUITES)
-    assert not any(suite.live for suite in cli.SUITES.values())
+
+
+def test_only_the_whole_run_suite_supports_live_and_can_estimate_its_calls() -> None:
+    assert [name for name, suite in cli.SUITES.items() if suite.live] == ["scenarios"]
+    assert [name for name, suite in cli.SUITES.items() if suite.estimate is not None] == [
+        "scenarios"
+    ]
 
 
 def test_the_suites_that_need_a_model_are_the_ones_that_cannot_run_offline() -> None:
@@ -57,6 +74,14 @@ def test_the_suites_that_need_a_model_are_the_ones_that_cannot_run_offline() -> 
         "intent",
         "judge",
         "injection",
+        "scenarios",
+    ]
+
+
+def test_the_suites_that_need_the_eval_database_are_marked() -> None:
+    assert [name for name, suite in cli.SUITES.items() if suite.needs_database] == [
+        "scenarios",
+        "retrieval",
     ]
 
 
@@ -168,8 +193,9 @@ def test_live_without_planned_calls_exits_before_any_suite_runs(
 
 
 def test_live_with_no_suite_that_supports_it_is_a_usage_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _install(monkeypatch, ("offline_only", _Recorder(_passing())))
     argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
 
     assert cli.main(argv, now=NOW) == 2
@@ -180,7 +206,7 @@ def test_live_with_no_suite_that_supports_it_is_a_usage_error(
 def test_live_refuses_a_suite_that_does_not_support_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    capable = _Recorder(_passing("Capable"), live=True)
+    capable = _Recorder(_passing("Capable"), live=True, estimate=lambda _: 5)
     offline_only = _Recorder(_passing("Offline"), live=False)
     _install(monkeypatch, ("capable", capable), ("offline_only", offline_only))
     argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
@@ -190,17 +216,114 @@ def test_live_refuses_a_suite_that_does_not_support_it(
     assert capable.requests == offline_only.requests == []
 
 
-def test_live_runs_a_suite_that_supports_it_and_passes_the_planned_calls(
+def _live_argv(tmp_path: Path, planned: int) -> list[str]:
+    return ["run", "--mode", "live", "--planned-calls", str(planned), "--out", str(tmp_path)]
+
+
+def _calls_left(monkeypatch: pytest.MonkeyPatch, left: int | Exception) -> None:
+    def calls_left_today() -> int:
+        if isinstance(left, Exception):
+            raise left
+        return left
+
+    monkeypatch.setattr(cli, "calls_left_today", calls_left_today)
+
+
+def test_live_runs_when_the_planned_calls_match_the_estimate_and_fit_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, 5)
+
+    assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 0
+
+    assert capable.requests[0].mode == "live"
+    assert capable.requests[0].planned_calls == 5
+    assert "planned model calls: 5" in capsys.readouterr().out
+
+
+def test_the_estimates_of_the_selected_suites_are_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _Recorder(_passing("First"), live=True, estimate=lambda _: 5)
+    second = _Recorder(_passing("Second"), live=True, estimate=lambda _: 7)
+    third = _Recorder(_passing("Third"), live=True, estimate=lambda _: 100)
+    _install(monkeypatch, ("one", first), ("two", second), ("three", third))
+    _calls_left(monkeypatch, 50)
+    argv = [*_live_argv(tmp_path, 12), "--suite", "one", "--suite", "two"]
+
+    assert cli.main(argv, now=NOW) == 0
+
+    assert "planned model calls: 12" in capsys.readouterr().out
+    assert third.requests == []
+
+
+def test_a_live_run_with_other_planned_calls_than_the_estimate_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_live_argv(tmp_path, 4), now=NOW) == 2
+
+    captured = capsys.readouterr()
+    assert "planned model calls: 5" in captured.out
+    assert "--planned-calls" in captured.err
+    assert capable.requests == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_live_run_that_needs_more_calls_than_are_left_today_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, 4)
+
+    assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 2
+
+    assert "left today" in capsys.readouterr().err
+    assert capable.requests == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_live_run_without_the_eval_database_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capable = _Recorder(_passing(), live=True, estimate=lambda _: 5)
+    _install(monkeypatch, ("capable", capable))
+    _calls_left(monkeypatch, StackUnavailable("the eval database is not reachable"))
+
+    assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 2
+
+    assert "the eval database is not reachable" in capsys.readouterr().err
+    assert capable.requests == []
+
+
+def test_a_live_suite_with_no_estimate_counts_no_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capable = _Recorder(_passing(), live=True)
     _install(monkeypatch, ("capable", capable))
-    argv = ["run", "--mode", "live", "--planned-calls", "5", "--out", str(tmp_path)]
+    _calls_left(monkeypatch, 50)
 
-    assert cli.main(argv, now=NOW) == 0
+    assert cli.main(_live_argv(tmp_path, 1), now=NOW) == 2
+    assert capable.requests == []
 
-    assert capable.requests[0].mode == "live"
-    assert capable.requests[0].planned_calls == 5
+
+def test_an_estimate_that_cannot_read_its_dataset_is_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(_: Path) -> int:
+        raise DatasetError("scenarios.jsonl: line 3: not valid JSON (x)")
+
+    _install(monkeypatch, ("capable", _Recorder(_passing(), live=True, estimate=broken)))
+    _calls_left(monkeypatch, 50)
+
+    assert cli.main(_live_argv(tmp_path, 5), now=NOW) == 2
+    assert "scenarios.jsonl" in capsys.readouterr().err
 
 
 def test_a_failing_suite_exits_one_and_the_report_is_still_written(
@@ -263,6 +386,27 @@ def test_the_module_entry_point_runs_the_command(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "latest.md").is_file()
+
+
+def test_offline_by_default_skips_the_suites_that_need_the_eval_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, stacked = _Recorder(_passing("Plain")), _Recorder(_passing("Stacked"))
+    monkeypatch.setattr(
+        cli,
+        "SUITES",
+        {
+            "plain": cli.Suite("plain", plain.suite("plain").run),
+            "stacked": cli.Suite("stacked", stacked.suite("stacked").run, needs_database=True),
+        },
+    )
+
+    assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
+    assert len(plain.requests) == 1
+    assert stacked.requests == []
+
+    assert cli.main(["run", "--suite", "stacked", "--out", str(tmp_path)], now=NOW) == 0
+    assert len(stacked.requests) == 1
 
 
 def test_offline_by_default_skips_the_suites_that_need_a_model(

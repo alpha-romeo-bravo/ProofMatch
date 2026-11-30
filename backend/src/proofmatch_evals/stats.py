@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 
-__all__ = ["Interval", "Rate", "cohen_kappa", "mcnemar_exact", "wilson"]
+__all__ = ["Interval", "Rate", "cohen_kappa", "mcnemar_exact", "percentile", "wilson"]
 
 _Z_95 = 1.959964
 
@@ -81,3 +81,13 @@ def cohen_kappa[L: Hashable](pairs: Sequence[tuple[L, L]]) -> float | None:
     if math.isclose(chance, 1.0):
         return None
     return (observed - chance) / (1 - chance)
+
+
+def percentile(values: Sequence[int], q: int) -> int | None:
+    """The ``q``-th percentile by nearest rank (1 to 100); ``None`` when there are no values."""
+    if not 1 <= q <= 100:
+        raise ValueError(f"percentile out of range: {q}")
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[math.ceil(q * len(ordered) / 100) - 1]
