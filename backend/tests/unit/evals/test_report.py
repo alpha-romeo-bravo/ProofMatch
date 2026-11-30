@@ -14,7 +14,14 @@ from proofmatch.domain.verifier import VERIFIER_VERSION
 from proofmatch_evals import meta as meta_module
 from proofmatch_evals.cases import Dataset, EvalCase
 from proofmatch_evals.meta import ReportMeta, collect_meta
-from proofmatch_evals.report import MetricRow, Report, Section, render_markdown, write_report
+from proofmatch_evals.report import (
+    MetricRow,
+    Report,
+    Section,
+    ShownSentence,
+    render_markdown,
+    write_report,
+)
 from proofmatch_evals.stats import Rate
 
 NOW = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
@@ -373,3 +380,30 @@ def test_the_git_sha_is_unknown_when_the_output_is_not_a_sha(
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     assert collect_meta("offline", []).git_sha == "unknown"
+
+
+def test_the_sentences_a_section_shows_are_in_the_json_with_their_passages(tmp_path: Path) -> None:
+    sentence = ShownSentence("s1", "naive", "o1", "A sentence.", ("passage one", "passage two"))
+    section = Section(title="Variants", rows=[], sentences=[sentence])
+
+    folder = write_report(_report([section]), tmp_path, NOW)
+    loaded = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+
+    assert loaded["sections"][0]["sentences"] == [
+        {
+            "case_id": "s1",
+            "variant": "naive",
+            "offer": "o1",
+            "sentence": "A sentence.",
+            "passages": ["passage one", "passage two"],
+        }
+    ]
+    assert "A sentence." not in render_markdown(_report([section]))
+
+
+def test_a_section_without_sentences_has_no_sentences_entry_in_the_json(tmp_path: Path) -> None:
+    folder = write_report(_report([Section(title="Extraction", rows=[])]), tmp_path, NOW)
+
+    loaded = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+
+    assert "sentences" not in loaded["sections"][0]

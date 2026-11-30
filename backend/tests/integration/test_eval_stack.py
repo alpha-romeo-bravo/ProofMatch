@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from proofmatch.adapters.llm import build_provider
-from proofmatch.application.ports import DailyCapReached
+from proofmatch.adapters.llm.fake import FakeLLMProvider
+from proofmatch.adapters.llm.fake_explain import explain_responder, judge_responder
+from proofmatch.adapters.llm.fake_extract import extract_responder
+from proofmatch.adapters.llm.fake_followup import followup_responder
+from proofmatch.application.ports import DailyCapReached, LLMPurpose, StructuredRequest
 from proofmatch.config.settings import Settings
 from proofmatch_evals import stack
 from proofmatch_evals.cases import Dataset, EvalCase
@@ -22,7 +26,9 @@ from proofmatch_evals.cli import REPO_ROOT, RunRequest
 from proofmatch_evals.meta import Mode, collect_meta
 from proofmatch_evals.providers import MissTracker
 from proofmatch_evals.report import Report, write_report
-from proofmatch_evals.suites import documents, followup, retrieval, scenarios
+from proofmatch_evals.suites import documents, followup, retrieval, scenarios, variants
+from proofmatch_evals.variants import naive
+from proofmatch_evals.variants.capture import CaptureLog, capturing
 from tests.fakes import make_llm_request
 from tests.integration.conftest import resolve_test_database_url
 from tests.integration.example import MESSAGE
@@ -612,3 +618,106 @@ async def test_a_metered_pass_logs_its_calls_as_the_service_and_stops_at_the_cap
         assert await stack.calls_left(capped, databases=[name]) == 0
     finally:
         await _drop(settings, name)
+
+
+INVENTED = "The loan will cost you $99,999 in interest."
+
+
+def _model_that_invents_a_number(settings: Settings) -> MissTracker:
+    """The fake model, except that the naive variant and one draft state a number nobody gave."""
+
+    def explain(request: StructuredRequest) -> Any:
+        if request.prompt_id == naive.PROMPT_ID:
+            return {
+                "offers": [
+                    {"ref": "o1", "sentences": [INVENTED]},
+                    {"ref": "o2", "sentences": ["It lets you repay early."]},
+                    {"ref": "o3", "sentences": ["It pays out quickly."]},
+                ]
+            }
+        answer = dict(explain_responder(request))
+        first = dict(answer["offers"][0])
+        claims = [dict(claim) for claim in first["term_claims"]]
+        claims[0]["statement"] = INVENTED
+        first["term_claims"] = claims
+        answer["offers"] = [first, *answer["offers"][1:]]
+        return answer
+
+    responders: dict[LLMPurpose, Any] = {
+        "extract": extract_responder,
+        "explain": explain,
+        "judge": judge_responder,
+        "followup": followup_responder,
+    }
+    return MissTracker(FakeLLMProvider(responders))
+
+
+async def test_one_scenario_through_all_three_variants_shows_an_invented_number_only_when_naive(
+    settings: Settings, tmp_path: Path
+) -> None:
+    dataset = Dataset("scenarios", (_case("s1"),), "0" * 64)
+    log = CaptureLog()
+
+    async with stack.open(
+        "replay",
+        provider=_model_that_invents_a_number(settings),
+        settings=settings,
+        database=DATABASE,
+        explainer=capturing(log),
+    ) as eval_stack:
+        section = await variants.measure(
+            dataset, eval_stack, log, models={"llm": "fake", "judge": "fake"}
+        )
+        async with eval_stack.engine.connect() as connection:
+            calls = (
+                await connection.execute(
+                    text(
+                        "SELECT purpose, prompt_version, run_id IS NOT NULL FROM llm_calls "
+                        "WHERE prompt_version = 'naive.v1'"
+                    )
+                )
+            ).all()
+
+    rows = {row.name: (row.rate.k, row.rate.n) for row in section.rows}
+    passing = {
+        name.split(": ")[1].split(" ")[0]: counts
+        for name, counts in rows.items()
+        if name.startswith(variants.SCENARIO_ROW)
+    }
+    assert passing == {"naive": (0, 1), "grounded": (0, 1), "verified": (1, 1)}
+    assert section.failures == []
+    assert any(
+        note.startswith("unsupported sentence: s1 naive o1: it holds a number")
+        for note in section.notes
+    )
+    assert any(
+        note.startswith("unsupported sentence: s1 grounded o1: blocked by the code checks")
+        for note in section.notes
+    )
+    assert not any(
+        " verified " in note and "unsupported sentence" in note for note in section.notes
+    )
+    assert [tuple(call) for call in calls] == [("explain", "naive.v1", True)]
+    assert INVENTED in [item.text for item in section.sentences if item.variant == "naive"]
+    assert INVENTED not in [item.text for item in section.sentences if item.variant == "verified"]
+    report = Report(meta=collect_meta("replay", [dataset], section.models), sections=[section])
+    write_report(report, tmp_path, NOW)
+    assert INVENTED in (tmp_path / "latest.json").read_text(encoding="utf-8")
+
+
+async def test_the_variants_suite_over_an_empty_recordings_folder_reports_not_recorded(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_open = stack.open
+
+    def open_here(mode: Mode, **kwargs: Any) -> Any:
+        return real_open(mode, settings=settings, database=DATABASE, **kwargs)
+
+    monkeypatch.setattr(stack, "open", open_here)
+
+    section = await to_thread.run_sync(
+        variants.run, RunRequest("replay", None, DATASETS, tmp_path, tmp_path / "none.jsonl")
+    )
+
+    assert len(section.failures) == 1
+    assert re.fullmatch(r"variants: \d+ of \d+ cases not recorded", section.failures[0])

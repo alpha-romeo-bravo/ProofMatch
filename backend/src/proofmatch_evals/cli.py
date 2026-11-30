@@ -1,16 +1,23 @@
-"""``python -m proofmatch_evals run``: run suites and write a report.
+"""``python -m proofmatch_evals``: run suites and write a report, or work with the labels.
+
+``run`` runs suites. ``labels export`` writes the sentences of a report as a sheet for a person
+to label and ``labels import`` stores the labels of a filled sheet. Paths that are not absolute
+are read from the repository root.
 
 Exit codes: 0 when everything held, 1 when a suite or gate failed, 2 for a usage error.
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from proofmatch_evals import labels
 from proofmatch_evals.cases import DatasetError
+from proofmatch_evals.labels import LABELS_PATH
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
 from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import Report, Section, write_report
@@ -25,9 +32,19 @@ from proofmatch_evals.suites import (
     redaction,
     retrieval,
     scenarios,
+    variants,
 )
 
-__all__ = ["DEFAULT_OUT", "REPO_ROOT", "SUITES", "RunRequest", "Suite", "main"]
+__all__ = [
+    "DEFAULT_OUT",
+    "LABELS_PATH",
+    "REPO_ROOT",
+    "SUITES",
+    "RunRequest",
+    "Suite",
+    "main",
+    "resolve_path",
+]
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -47,6 +64,8 @@ class RunRequest:
     planned_calls: int | None
     datasets_dir: Path
     cassettes_dir: Path
+    #: The file of labels a person has given to shown sentences.
+    labels_path: Path = LABELS_PATH
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +115,14 @@ SUITES: dict[str, Suite] = {
             needs_database=True,
             estimate=followup.estimate,
         ),
+        Suite(
+            variants.NAME,
+            variants.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=variants.estimate,
+        ),
         Suite(retrieval.NAME, retrieval.run, needs_database=True),
     )
 }
@@ -136,7 +163,57 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUT,
         help="where reports go (default: evals/reports at the repository root)",
     )
+    tool = commands.add_parser("labels", help="export sentences to label or import labels")
+    actions = tool.add_subparsers(dest="action", required=True)
+    export = actions.add_parser("export", help="write the sentences of a report as a sheet")
+    export.add_argument("--report", type=Path, required=True, help="a report.json file")
+    export.add_argument("--out", type=Path, required=True, help="the sheet to write (a CSV)")
+    stored = actions.add_parser("import", help="store the labels of a filled sheet")
+    stored.add_argument("sheet", type=Path, help="the filled sheet (a CSV)")
     return parser
+
+
+def resolve_path(path: Path) -> Path:
+    """``path`` as given when it is absolute, else read from the repository root."""
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def _failed(message: str) -> int:
+    print(f"proofmatch_evals: error: {message}", file=sys.stderr)
+    return EXIT_FAILED
+
+
+def _export_labels(report: Path, out: Path) -> int:
+    source, target = resolve_path(report), resolve_path(out)
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return _failed(f"{source.name}: the report cannot be read")
+    try:
+        sheet = labels.export(data)
+    except labels.LabelError as error:
+        return _failed(str(error))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(sheet.encode("utf-8"))
+    print(target)
+    return EXIT_OK
+
+
+def _import_labels(sheet: Path) -> int:
+    source = resolve_path(sheet)
+    try:
+        # A spreadsheet program may put a byte order mark in front of the first column name.
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return _failed(f"{source.name}: the sheet cannot be read")
+    try:
+        found = labels.import_(text)
+        stored = labels.merge(labels.load(LABELS_PATH), found)
+    except labels.LabelError as error:
+        return _failed(str(error))
+    labels.save(LABELS_PATH, stored)
+    print(f"labels stored: {len(found)} from the sheet, {len(stored)} in all")
+    return EXIT_OK
 
 
 def _run_suite(suite: Suite, request: RunRequest) -> Section:
@@ -180,6 +257,11 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
     except SystemExit as stop:
         return stop.code if isinstance(stop.code, int) else EXIT_USAGE
 
+    if args.command == "labels":
+        if args.action == "export":
+            return _export_labels(args.report, args.out)
+        return _import_labels(args.sheet)
+
     unknown = [name for name in args.suite if name not in SUITES]
     if unknown:
         known = ", ".join(SUITES) or "none"
@@ -213,6 +295,7 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         planned_calls=args.planned_calls,
         datasets_dir=DATASETS_DIR,
         cassettes_dir=CASSETTES_DIR,
+        labels_path=LABELS_PATH,
     )
     sections = [_run_suite(suite, request) for suite in selected]
     datasets = [dataset for section in sections for dataset in section.datasets]

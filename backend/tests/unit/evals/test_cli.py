@@ -58,13 +58,14 @@ def test_the_suites_are_registered_in_order() -> None:
         "injection",
         "scenarios",
         "followup",
+        "variants",
         "retrieval",
     ]
     assert [suite.name for suite in cli.SUITES.values()] == list(cli.SUITES)
 
 
 def test_the_suites_that_call_the_model_support_live_and_can_estimate_their_calls() -> None:
-    expected = ["intent", "judge", "injection", "scenarios", "followup"]
+    expected = ["intent", "judge", "injection", "scenarios", "followup", "variants"]
     assert [name for name, suite in cli.SUITES.items() if suite.live] == expected
     assert [name for name, suite in cli.SUITES.items() if suite.estimate is not None] == expected
 
@@ -76,6 +77,7 @@ def test_the_suites_that_need_a_model_are_the_ones_that_cannot_run_offline() -> 
         "injection",
         "scenarios",
         "followup",
+        "variants",
     ]
 
 
@@ -84,6 +86,7 @@ def test_the_suites_that_need_the_eval_database_are_marked() -> None:
         "injection",
         "scenarios",
         "followup",
+        "variants",
         "retrieval",
     ]
 

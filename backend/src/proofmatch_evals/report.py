@@ -10,7 +10,15 @@ from proofmatch_evals.cases import Dataset
 from proofmatch_evals.meta import ReportMeta
 from proofmatch_evals.stats import Rate
 
-__all__ = ["MetricRow", "Report", "Section", "render_json", "render_markdown", "write_report"]
+__all__ = [
+    "MetricRow",
+    "Report",
+    "Section",
+    "ShownSentence",
+    "render_json",
+    "render_markdown",
+    "write_report",
+]
 
 NOT_MEASURED = "not measured"
 SYNTHETIC_LIMITATION = (
@@ -30,6 +38,17 @@ class MetricRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ShownSentence:
+    """A sentence a variant showed for an offer, with the passages a person needs to check it."""
+
+    case_id: str
+    variant: str
+    offer: str
+    text: str
+    passages: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Section:
     title: str
     rows: list[MetricRow]
@@ -42,6 +61,8 @@ class Section:
     unreviewed: bool = False
     #: Role (``llm``, ``judge``) to the model id whose answers the section measured.
     models: dict[str, str] = field(default_factory=dict)
+    #: The sentences shown, for a person to label. Only the JSON carries them.
+    sentences: list[ShownSentence] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,21 +149,34 @@ def _row_to_dict(row: MetricRow) -> dict[str, Any]:
     }
 
 
+def _section_to_dict(section: Section) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "title": section.title,
+        "rows": [_row_to_dict(row) for row in section.rows],
+        "notes": section.notes,
+        "failures": section.failures,
+        "unreviewed": section.unreviewed,
+    }
+    if section.sentences:
+        data["sentences"] = [
+            {
+                "case_id": item.case_id,
+                "variant": item.variant,
+                "offer": item.offer,
+                "sentence": item.text,
+                "passages": list(item.passages),
+            }
+            for item in section.sentences
+        ]
+    return data
+
+
 def render_json(report: Report) -> str:
     """Sorted keys, two-space indent, one trailing newline."""
     data = {
         "limitations": report.limitations,
         "meta": asdict(report.meta),
-        "sections": [
-            {
-                "title": section.title,
-                "rows": [_row_to_dict(row) for row in section.rows],
-                "notes": section.notes,
-                "failures": section.failures,
-                "unreviewed": section.unreviewed,
-            }
-            for section in report.sections
-        ],
+        "sections": [_section_to_dict(section) for section in report.sections],
     }
     return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 

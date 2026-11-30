@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 from uuid import UUID, uuid4
 
 import httpx
@@ -49,7 +49,7 @@ from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
 from proofmatch.api.app import create_app
-from proofmatch.application.explaining import Explainer
+from proofmatch.application.explaining import Explainer, PassageSource
 from proofmatch.application.extraction import Extractor
 from proofmatch.application.followup import FollowUpAgent
 from proofmatch.application.intent_source import RunIntentSource
@@ -57,6 +57,7 @@ from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import (
     EmbedderUnavailable,
+    LLMProvider,
     StructuredRequest,
     StructuredResult,
 )
@@ -82,8 +83,10 @@ __all__ = [
     "EVAL_DATABASE",
     "INJECTION_DATABASE",
     "PASSAGE_HEADING",
+    "TIMED_OUT",
     "Answer",
     "Exchange",
+    "ExplainerFactory",
     "RankedOffer",
     "RunFacts",
     "RunOutcome",
@@ -128,6 +131,14 @@ _LIVE_PROVIDER: Final = "gemini"
 
 class StackUnavailable(RuntimeError):
     """The eval stack cannot be built. The message is one plain line, never a secret."""
+
+
+class ExplainerFactory(Protocol):
+    """Makes the explainer a stack's matching pipeline uses; ``Explainer`` itself is one."""
+
+    def __call__(
+        self, llm: LLMProvider, passages: PassageSource, *, model: str, judge_model: str
+    ) -> Explainer: ...
 
 
 def default_wait_s(mode: Mode) -> float:
@@ -450,6 +461,7 @@ class EvalStack:
         wait_s: float,
         embedder: ProbedEmbedder,
         closers: tuple[httpx.AsyncClient, ...] = (),
+        llm: LLMProvider | None = None,
     ) -> None:
         self.engine = engine
         self.retriever = retriever
@@ -457,6 +469,8 @@ class EvalStack:
         self._embedder = embedder
         #: The model behind the stack; ``None`` offline. It notes the requests with no recording.
         self.provider = provider
+        #: The same model as the services use it: logged and, live, held to the daily cap.
+        self.llm = llm
         self._app = app
         self._executor = executor
         self._wait_s = wait_s
@@ -733,7 +747,8 @@ def _wired(
     *,
     live: bool,
     provider_name: str,
-) -> tuple[FastAPI, InProcessRunExecutor, httpx.AsyncClient]:
+    explainer: ExplainerFactory,
+) -> tuple[FastAPI, InProcessRunExecutor, httpx.AsyncClient, LLMProvider]:
     simulator = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_simulator({})), base_url="http://partner-sim"
     )
@@ -760,7 +775,7 @@ def _wired(
                 catalog=SqlCatalogRepository(engine),
                 gateway=gateway,
                 partner_deadline_s=settings.partner_deadline_s,
-                explainer=Explainer(
+                explainer=explainer(
                     llm,
                     retriever,
                     model=settings.llm_model,
@@ -784,7 +799,7 @@ def _wired(
         settings.session_secret.get_secret_value(),
         clock,
     )
-    return app, executor, simulator
+    return app, executor, simulator, llm
 
 
 @asynccontextmanager
@@ -797,6 +812,7 @@ async def open(
     database: str = EVAL_DATABASE,
     rebuild: bool = False,
     wait_s: float | None = None,
+    explainer: ExplainerFactory = Explainer,
 ) -> AsyncIterator[EvalStack]:
     """The stack for ``mode``, over ``database`` (the eval database unless a test names one).
 
@@ -805,8 +821,9 @@ async def open(
 
     Offline builds only retrieval; replay and live also build the whole request path, with the
     model from ``provider`` or else from ``providers.build`` over ``cassettes``, and closing the
-    stack closes it. A live pass is metered against the daily cap. Raises ``StackUnavailable``
-    for a database or an embedding model that cannot be used.
+    stack closes it. A live pass is metered against the daily cap. ``explainer`` makes the
+    explainer of the matching pipeline; the default is the production one. Raises
+    ``StackUnavailable`` for a database or an embedding model that cannot be used.
     """
     base = settings or Settings()
     if rebuild:
@@ -834,6 +851,7 @@ async def open(
         app: FastAPI | None = None
         executor: InProcessRunExecutor | None = None
         closers: tuple[httpx.AsyncClient, ...] = ()
+        guarded: LLMProvider | None = None
         if mode != "offline":
             if provider is not None:
                 model = provider
@@ -841,7 +859,7 @@ async def open(
                 if cassettes is None:
                     raise ValueError("a replay or live stack needs a folder of recordings")
                 model = providers.build(mode, cassettes, settings=settings)
-            app, executor, simulator = _wired(
+            app, executor, simulator, guarded = _wired(
                 settings,
                 engine,
                 retriever,
@@ -849,6 +867,7 @@ async def open(
                 model,
                 live=mode == "live",
                 provider_name=_LIVE_PROVIDER if mode == "live" else mode,
+                explainer=explainer,
             )
             closers = (simulator,)
         stack = EvalStack(
@@ -861,6 +880,7 @@ async def open(
             wait_s=default_wait_s(mode) if wait_s is None else wait_s,
             embedder=embedder,
             closers=closers,
+            llm=guarded,
         )
         yield stack
     finally:
