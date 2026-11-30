@@ -60,12 +60,20 @@ class ProblemDetails(BaseModel):
 class AppError(Exception):
     """An expected failure with a stable machine-readable ``code``."""
 
-    def __init__(self, code: str, status: int, title: str, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        code: str,
+        status: int,
+        title: str,
+        retryable: bool = False,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
         self.title = title
         self.retryable = retryable
+        self.headers = headers
 
 
 def request_id_of(request: Request) -> str:
@@ -131,6 +139,7 @@ async def _handle_app_error(request: Request, exc: Exception) -> JSONResponse:
         title=error.title,
         request_id=request_id,
         retryable=error.retryable,
+        headers=error.headers,
     )
 
 

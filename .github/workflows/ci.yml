@@ -132,6 +132,13 @@ jobs:
           cp .env.example .env
           secret="$(openssl rand -base64 48 | tr -d '\n')"
           sed -i "s|^SESSION_SECRET=.*|SESSION_SECRET=${secret}|" .env
+          # The browser tests start many searches from one address.
+          {
+            echo RUN_RATE_PER_SESSION=1000
+            echo RUN_RATE_PER_IP=1000
+            echo QUESTION_RATE_PER_SESSION=1000
+            echo QUESTION_RATE_PER_IP=1000
+          } >> .env
       - name: Start the stack
         run: docker compose up -d --build --wait
       - name: Install Chromium

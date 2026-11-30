@@ -103,6 +103,13 @@ export default defineConfig({
           command:
             "uv --directory ../backend run uvicorn proofmatch.main:app --host 127.0.0.1 --port 8000",
           url: `${API_URL}/readyz`,
+          // The tests start many searches from one address, so the request limits are lifted.
+          env: {
+            RUN_RATE_PER_SESSION: "1000",
+            RUN_RATE_PER_IP: "1000",
+            QUESTION_RATE_PER_SESSION: "1000",
+            QUESTION_RATE_PER_IP: "1000",
+          },
           reuseExistingServer: !process.env.CI,
           timeout: 120_000,
         },

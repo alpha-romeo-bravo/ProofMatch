@@ -1101,6 +1101,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Too many requests; wait the number of seconds in Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     get_run_v1_runs__run_id__get: {
@@ -1216,6 +1225,15 @@ export interface operations {
             };
             /** @description Invalid message or reused Idempotency-Key */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too many requests; wait the number of seconds in Retry-After */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1472,6 +1490,15 @@ export interface operations {
             };
             /** @description Invalid message or reused Idempotency-Key */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too many requests; wait the number of seconds in Retry-After */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

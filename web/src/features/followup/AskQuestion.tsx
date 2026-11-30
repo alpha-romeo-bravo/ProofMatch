@@ -79,7 +79,7 @@ export function AskQuestion({ runId, offers }: { runId: string; offers: readonly
           role="alert"
           className="rounded-control bg-danger-tint px-4 py-3 text-sm text-danger"
         >
-          {failureText(failure)}
+          {failureText(failure, state.retryAfterS)}
         </p>
       ) : null}
 

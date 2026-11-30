@@ -31,6 +31,7 @@ __all__ = [
     "Clock",
     "CreateResult",
     "DailyCapReached",
+    "Decision",
     "Embedder",
     "EmbedderUnavailable",
     "EventBus",
@@ -68,6 +69,8 @@ __all__ = [
     "QuoteRecord",
     "RankingRecord",
     "RankingSource",
+    "RateLimiter",
+    "RateLimiterUnavailable",
     "Replayed",
     "RunContext",
     "RunExecutor",
@@ -926,4 +929,27 @@ class FollowUpRepository(Protocol):
 
     async def list(self, session_id: UUID, run_id: UUID) -> Sequence[StoredFollowUp]:
         """The finished questions of the session's run, oldest first. ``RunNotFound`` otherwise."""
+        ...
+
+
+class RateLimiterUnavailable(Exception):
+    """The store behind a rate limiter did not answer in time or at all."""
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """Whether one more request may go ahead, and when to try again when it may not."""
+
+    allowed: bool
+    #: Whole seconds until the count starts again; ``0`` when ``allowed``.
+    retry_after_s: int
+
+
+class RateLimiter(Protocol):
+    async def hit(self, scope: str, subject: str) -> Decision:
+        """Count one request of ``subject`` in ``scope`` and say whether it may go ahead.
+
+        A ``scope`` names a kind of request and carries its own limit and window. A
+        ``subject`` is who is counted, never stored or logged as given.
+        """
         ...

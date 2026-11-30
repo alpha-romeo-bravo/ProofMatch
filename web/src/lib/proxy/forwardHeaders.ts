@@ -19,6 +19,7 @@ const RESPONSE_ALLOWED = [
   "x-accel-buffering",
   "etag",
   "vary",
+  "retry-after",
 ] as const;
 
 export function forwardRequestHeaders(incoming: Headers): Headers {

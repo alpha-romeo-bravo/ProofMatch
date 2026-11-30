@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import type { QuestionAnswer, QuestionList } from "@/lib/api/types";
+import { rateLimitText, retryAfterSeconds } from "@/lib/rateLimit";
 
 const ASK_TIMEOUT_MS = 35_000;
 const LIST_TIMEOUT_MS = 10_000;
 
-export type Failure = "busy" | "limit" | "failed";
+export type Failure = "busy" | "limit" | "rate" | "failed";
 
 /** One question as sent: its text and the key that makes a retry of it safe. */
 export type Attempt = { text: string; key: string };
@@ -18,13 +19,15 @@ export type QuestionsState = {
   /** The question whose outcome is unknown or refused; `null` once an answer settles it. */
   attempt: Attempt | null;
   failure: Failure | null;
+  /** Seconds the server asked for before another try, when the failure is `rate`. */
+  retryAfterS?: number;
 };
 
 export type Action =
   | { type: "loaded"; answers: readonly QuestionAnswer[] }
   | { type: "send"; attempt: Attempt }
   | { type: "answered"; answer: QuestionAnswer }
-  | { type: "failed"; failure: Failure };
+  | { type: "failed"; failure: Failure; retryAfterS?: number };
 
 export const initialState: QuestionsState = {
   phase: "idle",
@@ -60,7 +63,13 @@ export function reduce(state: QuestionsState, action: Action): QuestionsState {
       return earlier.length === 0 ? state : { ...state, answers: [...earlier, ...state.answers] };
     }
     case "send":
-      return { ...state, phase: "sending", attempt: action.attempt, failure: null };
+      return {
+        ...state,
+        phase: "sending",
+        attempt: action.attempt,
+        failure: null,
+        retryAfterS: undefined,
+      };
     case "answered":
       return {
         phase: action.answer.status === "answered" ? "answered" : "declined",
@@ -69,7 +78,7 @@ export function reduce(state: QuestionsState, action: Action): QuestionsState {
         failure: null,
       };
     case "failed":
-      return { ...state, phase: "error", failure: action.failure };
+      return { ...state, phase: "error", failure: action.failure, retryAfterS: action.retryAfterS };
   }
 }
 
@@ -80,14 +89,14 @@ export function failureKind(code: unknown): Failure {
   return "failed";
 }
 
-const FAILURE_TEXT: Readonly<Record<Failure, string>> = {
+const FAILURE_TEXT: Readonly<Record<Exclude<Failure, "rate">, string>> = {
   busy: "Your last question is still being checked.",
   limit: "That's the limit of questions for this search.",
   failed: "Couldn't send your question. Try again.",
 };
 
-export function failureText(failure: Failure): string {
-  return FAILURE_TEXT[failure];
+export function failureText(failure: Failure, retryAfterS?: number): string {
+  return failure === "rate" ? rateLimitText(retryAfterS) : FAILURE_TEXT[failure];
 }
 
 function isOfferClaims(value: unknown): boolean {
@@ -111,10 +120,15 @@ function isAnswer(value: unknown): value is QuestionAnswer {
 }
 
 export type Outcome =
-  { type: "answered"; answer: QuestionAnswer } | { type: "failed"; failure: Failure };
+  | { type: "answered"; answer: QuestionAnswer }
+  | { type: "failed"; failure: Failure; retryAfterS?: number };
 
-/** What a reply to asking means: an answer, or the failure its problem code names. */
-export function outcomeOf(status: number, body: unknown): Outcome {
+/**
+ * What a reply to asking means: an answer, or the failure its problem code names.
+ * A 429 is a pause of `retryAfterS` seconds, whatever its body says.
+ */
+export function outcomeOf(status: number, body: unknown, retryAfterS?: number): Outcome {
+  if (status === 429) return { type: "failed", failure: "rate", retryAfterS };
   if (status === 200) {
     return isAnswer(body)
       ? { type: "answered", answer: body }
@@ -186,13 +200,17 @@ export function useQuestions(runId: string) {
           credentials: "same-origin",
           signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
         });
-        const outcome = outcomeOf(response.status, await readJson(response));
+        const outcome = outcomeOf(
+          response.status,
+          await readJson(response),
+          retryAfterSeconds(response.headers),
+        );
         if (outcome.type === "answered") {
           attempt.current = null;
           dispatch({ type: "answered", answer: outcome.answer });
           return true;
         }
-        dispatch({ type: "failed", failure: outcome.failure });
+        dispatch({ type: "failed", failure: outcome.failure, retryAfterS: outcome.retryAfterS });
         return false;
       } catch {
         // No answer: the question may have arrived, so a retry keeps the same key.

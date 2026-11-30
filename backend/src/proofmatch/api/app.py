@@ -18,7 +18,10 @@ from proofmatch.api.middleware import (
 )
 from proofmatch.api.openapi import register_run_event_schemas
 from proofmatch.api.questions import build_questions_router
+from proofmatch.api.rate_limits import rate_rules
 from proofmatch.api.runs import build_runs_router
+from proofmatch.application.ports import RateLimiter
+from proofmatch.application.rate_limits import InProcessRateLimiter
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.config.settings import Settings
 
@@ -28,8 +31,12 @@ def create_app(
     probes: Sequence[NamedProbe],
     *,
     lifespan: Lifespan[FastAPI] | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
-    """Build the API. Logging is configured by the caller (see ``main``)."""
+    """Build the API. Logging is configured by the caller (see ``main``).
+
+    Without a ``rate_limiter`` the limits are kept in this process.
+    """
     app = FastAPI(
         title="ProofMatch API",
         version=__version__,
@@ -39,6 +46,7 @@ def create_app(
         redoc_url=None,
     )
     app.state.settings = settings
+    app.state.rate_limiter = rate_limiter or InProcessRateLimiter(rate_rules(settings))
     install_error_handlers(app)
     # The last middleware added is the outermost: ids first, then the error
     # boundary, then the body limit closest to the routes.

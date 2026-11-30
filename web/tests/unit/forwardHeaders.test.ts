@@ -68,6 +68,7 @@ describe("forwardResponseHeaders", () => {
       "x-accel-buffering": "no",
       etag: '"0123456789abcdef0123456789abcdef"',
       vary: "Cookie",
+      "retry-after": "17",
     });
     const out = forwardResponseHeaders(upstream);
     expect(out.get("content-type")).toBe("text/event-stream");
@@ -76,6 +77,7 @@ describe("forwardResponseHeaders", () => {
     expect(out.get("x-accel-buffering")).toBe("no");
     expect(out.get("etag")).toBe('"0123456789abcdef0123456789abcdef"');
     expect(out.get("vary")).toBe("Cookie");
+    expect(out.get("retry-after")).toBe("17");
   });
 
   it("drops content-encoding, content-length and connection headers", () => {

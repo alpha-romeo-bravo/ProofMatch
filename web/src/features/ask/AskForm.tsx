@@ -5,6 +5,7 @@ import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from "rea
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { CreateRunResponse, ProblemDetails } from "@/lib/api/types";
+import { rateLimitText, retryAfterSeconds } from "@/lib/rateLimit";
 import { codePointLength } from "@/lib/text";
 
 const MAX_CHARACTERS = 2_000;
@@ -40,7 +41,11 @@ async function readProblem(response: Response): Promise<ProblemDetails | null> {
   }
 }
 
-function failureFor(status: number, problem: ProblemDetails | null): Failure {
+function failureFor(
+  status: number,
+  problem: ProblemDetails | null,
+  retryAfterS: number | undefined,
+): Failure {
   const requestId = problem?.request_id;
   if (status === 422 || status === 413) {
     return {
@@ -49,10 +54,7 @@ function failureFor(status: number, problem: ProblemDetails | null): Failure {
     };
   }
   if (status === 429) {
-    return {
-      text: "That is a lot of searches in a short time. Wait a moment, then try again.",
-      requestId,
-    };
+    return { text: rateLimitText(retryAfterS), requestId };
   }
   return { text: "We couldn't start your search. Try again in a moment.", requestId };
 }
@@ -125,7 +127,13 @@ export function AskForm() {
       }
       // The server answered, so the attempt is settled and a retry is a new one.
       attempt.current = null;
-      fail(failureFor(response.status, await readProblem(response)));
+      fail(
+        failureFor(
+          response.status,
+          await readProblem(response),
+          retryAfterSeconds(response.headers),
+        ),
+      );
     } catch {
       // No answer: the run may exist, so a retry keeps the same key.
       fail({ text: "We couldn't reach the service. Check your connection and try again." });

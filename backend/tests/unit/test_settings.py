@@ -285,3 +285,77 @@ def test_the_model_key_is_never_shown(make_settings: SettingsFactory) -> None:
     assert "test-key-not-real" not in repr(settings)
     assert "test-key-not-real" not in str(settings)
     assert "test-key-not-real" not in settings.model_dump_json()
+
+
+def test_rate_limits_default_to_the_normal_figures(make_settings: SettingsFactory) -> None:
+    settings = make_settings()
+
+    assert settings.rate_window_s == 60
+    assert settings.rate_limits() == {
+        "run.session": 10,
+        "run.ip": 30,
+        "question.session": 20,
+        "question.ip": 60,
+    }
+
+
+def test_rate_limits_are_halved_when_the_model_is_live(make_settings: SettingsFactory) -> None:
+    settings = make_settings(llm_provider="gemini", gemini_api_key="k" * 8)
+
+    assert settings.rate_limits() == {
+        "run.session": 5,
+        "run.ip": 15,
+        "question.session": 10,
+        "question.ip": 30,
+    }
+
+
+def test_a_rate_limit_that_is_set_wins_in_every_mode(make_settings: SettingsFactory) -> None:
+    live = make_settings(llm_provider="gemini", gemini_api_key="k" * 8, run_rate_per_session=7)
+    fake = make_settings(question_rate_per_ip=100)
+
+    assert live.rate_limits()["run.session"] == 7
+    assert live.rate_limits()["run.ip"] == 15
+    assert fake.rate_limits()["question.ip"] == 100
+
+
+def test_a_rate_limit_below_one_is_refused(make_settings: SettingsFactory) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(run_rate_per_ip=0)
+    with pytest.raises(ValidationError):
+        make_settings(rate_window_s=0)
+
+
+def test_rate_limits_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROOFMATCH_ENV", "dev")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@db/x")
+    monkeypatch.setenv("REDIS_URL", "redis://cache:6379/1")
+    monkeypatch.setenv("PARTNER_SIM_URL", "http://sim:8100")
+    monkeypatch.setenv("SESSION_SECRET", "e" * 40)
+    monkeypatch.setenv("RUN_RATE_PER_SESSION", "3")
+    monkeypatch.setenv("RATE_WINDOW_S", "30")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.rate_limits()["run.session"] == 3
+    assert settings.rate_window_s == 30
+
+
+def test_an_empty_rate_limit_variable_means_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROOFMATCH_ENV", "dev")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@db/x")
+    monkeypatch.setenv("REDIS_URL", "redis://cache:6379/1")
+    monkeypatch.setenv("PARTNER_SIM_URL", "http://sim:8100")
+    monkeypatch.setenv("SESSION_SECRET", "e" * 40)
+    for name in (
+        "RUN_RATE_PER_SESSION",
+        "RUN_RATE_PER_IP",
+        "QUESTION_RATE_PER_SESSION",
+        "QUESTION_RATE_PER_IP",
+    ):
+        monkeypatch.setenv(name, "")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.rate_limits()["run.session"] == 10
+    assert settings.rate_limits()["question.ip"] == 60
