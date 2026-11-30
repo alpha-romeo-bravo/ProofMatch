@@ -193,7 +193,7 @@ export function AskForm() {
             <p>{failure.text}</p>
             {failure.requestId ? (
               <p>
-                Request id <code className="font-mono">{failure.requestId}</code>
+                Request id: <code className="font-mono">{failure.requestId}</code>
               </p>
             ) : null}
           </div>

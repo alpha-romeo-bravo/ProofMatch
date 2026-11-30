@@ -155,6 +155,7 @@ test("journey: no match shows reasons", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "No offers matched" })).toBeVisible();
   await expect(page.getByText("Not offered in your state")).toBeVisible();
   await expect(page.getByRole("link", { name: "Start a new search" })).toHaveAttribute("href", "/");
+  await expect(page.getByRole("button", { name: "Change your state" })).toBeVisible();
   await expect(page.getByText("lenders replied")).toHaveCount(0);
   await expect(page.locator("[data-partner-dot]")).toHaveCount(0);
   await expect(offerCards(page)).toHaveCount(0);
@@ -321,7 +322,7 @@ test.describe("claims and their sources", () => {
     const first = offerCards(page).first();
     await first.getByText("Checked facts").click();
     await expect(claimButtons(first, "fact").first()).toBeVisible();
-    await expect(page.getByText("Showing standard explanations.")).toHaveCount(0);
+    await expect(page.getByText("Explanations are shorter", { exact: false })).toHaveCount(0);
   });
 
   test("opening a term shows its passage with the supporting words marked", async ({

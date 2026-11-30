@@ -6,11 +6,14 @@ import { OfferCard } from "@/features/offers/OfferCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RunSnapshot, RunStatus } from "@/lib/api/types";
+import { ConnectionStatus } from "./ConnectionStatus";
+import { DegradedBanner } from "./DegradedBanner";
+import { ErrorPanel } from "./ErrorPanel";
 import { IntentChips } from "./IntentChips";
+import { NoMatch } from "./NoMatch";
 import { degradedLines } from "./degradedText";
 import { PartnerProgress } from "./PartnerProgress";
 import { Questions } from "./Questions";
-import { reasonTexts } from "./reasonText";
 import { redactionText } from "./redactionText";
 import { isTerminalStatus } from "./runReducer";
 import { useRunEvents } from "./useRunEvents";
@@ -24,8 +27,6 @@ const WORKING_TEXT: Partial<Record<RunStatus, string>> = {
 
 const BEFORE_QUOTES: readonly RunStatus[] = ["RECEIVED", "PARSING", "NEEDS_INPUT"];
 
-const NO_REASONS_TEXT = "Lenders that could serve you did not make an offer.";
-
 function failureText(code: string | undefined): string {
   switch (code) {
     case "partners_unavailable":
@@ -36,6 +37,8 @@ function failureText(code: string | undefined): string {
       return "Something went wrong on our side. Start a new search to try again.";
   }
 }
+
+const LOST_TOUCH_TEXT = "We lost touch with your search. Try again to pick up where it left off.";
 
 function offersReadyText(count: number): string {
   return count === 1 ? "1 offer ready" : `${count} offers ready`;
@@ -65,12 +68,11 @@ export function RunView({
   snapshot: RunSnapshot;
   requestId: string;
 }) {
-  const state = useRunEvents(runId, snapshot);
+  const { state, link } = useRunEvents(runId, snapshot);
   const finished = isTerminalStatus(state.status);
   const failed = state.status === "FAILED";
   const cancelled = state.status === "CANCELLED";
   const quoting = !BEFORE_QUOTES.includes(state.status) || Object.keys(state.partners).length > 0;
-  const noMatchReasons = reasonTexts(state.noMatch?.reasonCodes ?? []);
   const workingText = WORKING_TEXT[state.status];
   const checking = state.status === "EXPLAINING" || state.status === "VERIFYING";
   const waiting = state.status === "NEEDS_INPUT" && state.questions !== null;
@@ -99,27 +101,22 @@ export function RunView({
         <PartnerProgress contacted={state.contacted} partners={state.partners} />
       ) : null}
 
-      {degraded.length > 0 ? (
-        <div className="flex flex-col gap-1 rounded-control bg-caution-tint px-4 py-3 text-sm text-caution">
-          {degraded.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
-        </div>
-      ) : null}
+      <DegradedBanner lines={degraded} />
 
       {failed ? (
-        <div role="alert" className="flex flex-col gap-3 rounded-card bg-danger-tint p-5">
-          <h2 className="text-xl font-medium text-danger">This search did not finish</h2>
-          <p className="text-base text-ink">{failureText(state.failure?.code)}</p>
-          <p className="text-sm text-ink">
-            Request id <code className="font-mono">{requestId}</code>
-          </p>
-          <div>
-            <Button asChild>
-              <Link href="/">{state.failure?.retryable ? "Try again" : "Start a new search"}</Link>
-            </Button>
-          </div>
-        </div>
+        <ErrorPanel sentence={failureText(state.failure?.code)} requestId={requestId}>
+          <Button asChild>
+            <Link href="/">Try again</Link>
+          </Button>
+        </ErrorPanel>
+      ) : null}
+
+      {link.kind === "error" && !finished ? (
+        <ErrorPanel sentence={LOST_TOUCH_TEXT} requestId={link.requestId}>
+          <Button type="button" onClick={() => window.location.reload()}>
+            Try again
+          </Button>
+        </ErrorPanel>
       ) : null}
 
       {cancelled ? (
@@ -132,6 +129,8 @@ export function RunView({
           </div>
         </div>
       ) : null}
+
+      <ConnectionStatus link={link} />
 
       <p role="status" className="sr-only">
         {state.offers.length > 0 ? offersReadyText(state.offers.length) : ""}
@@ -161,26 +160,7 @@ export function RunView({
           ))}
         </ol>
       ) : finished && !failed && !cancelled ? (
-        <div className="flex flex-col gap-3">
-          <h2 className="text-xl font-medium text-ink">No offers matched</h2>
-          {noMatchReasons.length > 0 ? (
-            <>
-              <p className="text-base text-muted">Lenders could not offer a loan because:</p>
-              <ul className="flex list-disc flex-col gap-1 pl-5 text-base text-ink">
-                {noMatchReasons.map((text) => (
-                  <li key={text}>{text}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="text-base text-muted">{NO_REASONS_TEXT}</p>
-          )}
-          <div>
-            <Button asChild>
-              <Link href="/">Start a new search</Link>
-            </Button>
-          </div>
-        </div>
+        <NoMatch runId={runId} reasonCodes={state.noMatch?.reasonCodes ?? []} />
       ) : !finished && !waiting ? (
         <SkeletonCards />
       ) : null}

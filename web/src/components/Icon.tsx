@@ -1,6 +1,7 @@
 const paths = {
   "chevron-down": "M4 6l4 4 4-4",
   "chevron-right": "M6 4l4 4-4 4",
+  alert: "M8 2.5l6 10.5H2zM8 6.5v3M8 11.25v.01",
 } as const;
 
 export type IconName = keyof typeof paths;

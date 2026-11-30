@@ -3,6 +3,7 @@
 // `pnpm e2e:drills`, one test at a time.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 const MESSAGE =
@@ -15,6 +16,15 @@ test.describe.configure({ mode: "serial" });
 
 const offerCards = (page: Page) =>
   page.getByRole("list", { name: "Ranked offers" }).getByRole("article");
+
+async function expectNoBlockingViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(
+    results.violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    ),
+  ).toEqual([]);
+}
 
 async function ask(page: Page) {
   await page.goto("/");
@@ -46,10 +56,15 @@ test("drill: one slow lender leaves a degraded run with offers", async ({ page }
 
   await expect(page.getByText("5 of 6 lenders replied")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Cindergale did not reply.")).toBeVisible();
+  // The slow lender is marked by its own dot as well as by words, and the others carry on.
+  await expect(page.locator("[data-partner-dot=failed]")).toHaveCount(1);
+  await expect(page.locator("[data-partner-dot=responded]")).toHaveCount(5);
   await expect(
-    page.getByText("Some lenders did not reply, so these results may be incomplete."),
+    page.getByText("Some lenders didn't reply, so you're seeing fewer offers."),
   ).toBeVisible();
+  await expect(page.locator("[data-state=degraded] svg")).toHaveCount(1);
   expect(await offerCards(page).count()).toBeGreaterThanOrEqual(1);
+  await expectNoBlockingViolations(page);
 });
 
 test("drill: an API killed mid-run ends in the interrupted view", async ({ page }) => {
@@ -68,15 +83,17 @@ test("drill: an API killed mid-run ends in the interrupted view", async ({ page 
   await waitForApi(90_000);
   await page.reload();
 
-  await expect(
-    page.getByRole("alert").filter({ hasText: "This search did not finish" }),
-  ).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole("alert").filter({ hasText: "Something went wrong" })).toBeVisible({
+    timeout: 90_000,
+  });
   await expect(
     page.getByText(
       "This search was interrupted before it finished. Start it again to see your offers.",
     ),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+  await expect(page.getByText(/^Request id: /)).toBeVisible();
+  await expectNoBlockingViolations(page);
 });
 
 test("drill @model-off: every field is asked, then offers come with standard explanations", async ({
@@ -97,7 +114,12 @@ test("drill @model-off: every field is asked, then offers come with standard exp
   await form.getByLabel("Which state do you live in?").fill("TX");
   await form.getByRole("button", { name: "Continue" }).click();
 
-  await expect(page.getByText("Showing standard explanations.")).toBeVisible({ timeout: 60_000 });
+  await expect(
+    page.getByText("Explanations are shorter because our checker was unavailable."),
+  ).toBeVisible({
+    timeout: 60_000,
+  });
+  await expectNoBlockingViolations(page);
   await expect(page.getByRole("heading", { name: "A few details first" })).toHaveCount(0);
   const cards = offerCards(page);
   expect(await cards.count()).toBeGreaterThanOrEqual(1);

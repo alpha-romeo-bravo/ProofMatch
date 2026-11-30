@@ -1,22 +1,27 @@
-const PARTNERS = "Some lenders did not reply, so these results may be incomplete.";
-const STANDARD = "Showing standard explanations.";
-const GENERIC = "Some checks were skipped, so these results may be incomplete.";
+/** What each degraded reason the API sends reduced, in words a person can act on. */
+export const DEGRADED_TEXT: Readonly<Record<string, string>> = {
+  partner_unavailable: "Some lenders didn't reply, so you're seeing fewer offers.",
+  model_unavailable: "Explanations are shorter because our checker was unavailable.",
+  judge_unavailable: "Explanations are shorter because our checker was unavailable.",
+  daily_cap_reached: "Explanations are shorter because we reached today's usage limit.",
+  embedder_unavailable:
+    "Lender documents could not be searched fully, so explanations may cite fewer terms.",
+};
 
-/** Reasons that mean the offers carry the standard explanations. */
-const STANDARD_WORDING: readonly string[] = [
-  "model_unavailable",
-  "daily_cap_reached",
-  "judge_unavailable",
-];
+export const GENERIC_DEGRADED_TEXT = "Some features are reduced right now.";
 
 /**
- * The lines explaining a degraded run, each at most once. A reason with no
- * wording of its own falls back to the general line only when nothing else is said.
+ * The lines explaining a degraded run, each at most once, in the order of the
+ * reasons. A reason with no wording of its own falls back to the general line
+ * only when nothing else is said.
  */
 export function degradedLines(reasons: readonly string[]): string[] {
   const lines: string[] = [];
-  if (reasons.includes("partner_unavailable")) lines.push(PARTNERS);
-  if (reasons.some((reason) => STANDARD_WORDING.includes(reason))) lines.push(STANDARD);
-  if (lines.length === 0 && reasons.length > 0) lines.push(GENERIC);
+  for (const reason of reasons) {
+    if (!Object.hasOwn(DEGRADED_TEXT, reason)) continue;
+    const line = DEGRADED_TEXT[reason];
+    if (!lines.includes(line)) lines.push(line);
+  }
+  if (lines.length === 0 && reasons.length > 0) lines.push(GENERIC_DEGRADED_TEXT);
   return lines;
 }

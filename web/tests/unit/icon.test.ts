@@ -28,8 +28,15 @@ describe("Icon", () => {
     expect(html).toContain('<path d="M6 4l4 4-4 4"');
   });
 
+  it("draws the alert as a triangle with a mark, in the current colour", () => {
+    const html = renderToStaticMarkup(createElement(Icon, { name: "alert" }));
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('stroke="currentColor"');
+    expect(html).toContain('<path d="M8 2.5l6 10.5H2z');
+  });
+
   it("offers only icons that have a drawing", () => {
-    expect(iconNames).toEqual(["chevron-down", "chevron-right"]);
+    expect(iconNames).toEqual(["chevron-down", "chevron-right", "alert"]);
     for (const name of iconNames) {
       expect(renderToStaticMarkup(createElement(Icon, { name }))).toContain("<path");
     }

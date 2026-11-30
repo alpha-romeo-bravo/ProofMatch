@@ -29,7 +29,7 @@ export function NextStep({
       </div>
       {requestId ? (
         <p className="text-sm text-muted">
-          Request id <code className="font-mono">{requestId}</code>
+          Request id: <code className="font-mono">{requestId}</code>
         </p>
       ) : null}
     </main>
