@@ -18,12 +18,13 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
   if (result.kind === "error") {
     return (
       <NextStep
-        title="We couldn't load your offers"
+        title="Something went wrong"
         actionLabel="Start a new search"
         requestId={result.requestId}
         retry={<Link href={`/runs/${id}`}>Try again</Link>}
       >
-        The service did not answer in time. Try again, or start a new search.
+        We couldn&apos;t load your offers because the service did not answer in time. Try again, or
+        start a new search.
       </NextStep>
     );
   }

@@ -26,6 +26,9 @@ export type BuiltAnswers =
   | { ok: false; problems: Record<string, AnswerProblem> };
 
 const STATE_CODE = /^[A-Za-z]{2}$/;
+const WHOLE_NUMBER = /^\d{1,3}$/;
+/** Answers the API takes as a number of months, though they are picked from choices. */
+const MONTHS_FIELDS: readonly string[] = ["preferred_term"];
 
 /**
  * The answers body from what was typed or picked, one entry per question: money
@@ -50,6 +53,9 @@ export function buildAnswers(
     } else if (question.kind === "state" && question.choices.length === 0) {
       if (STATE_CODE.test(text)) answers[question.field] = text.toUpperCase();
       else problems[question.field] = "state";
+    } else if (MONTHS_FIELDS.includes(question.field)) {
+      if (WHOLE_NUMBER.test(text)) answers[question.field] = Number(text);
+      else problems[question.field] = "missing";
     } else {
       answers[question.field] = text;
     }

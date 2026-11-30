@@ -19,9 +19,15 @@
   --danger: #a3342b;
   --danger-tint: #fbe9e6;
 
+  /* The one shadow for a layer that floats above the page, such as a sheet. */
+  --elevation-float: 0 8px 32px color-mix(in srgb, var(--ink) 14%, transparent);
+
   --duration-fast: 150ms;
   --duration-base: 240ms;
   --duration-slow: 360ms;
+
+  /* How far a pressed button shrinks. */
+  --press-scale: 0.97;
 
   /*
    * The names the UI primitives expect, pointed at the tokens above. The
@@ -88,6 +94,8 @@
   --radius-card: 14px;
   --radius-sheet: 20px;
 
+  --shadow-float: var(--elevation-float);
+
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 
   --text-xs: 13px;
@@ -140,6 +148,35 @@ body {
 :focus-visible {
   outline: 2px solid var(--proof);
   outline-offset: 2px;
+}
+
+/*
+ * The highlight on the words that prove a claim. It is the element's own
+ * background, so the text is always above it. It is drawn from left to right
+ * once the sheet has settled, and whole at once for people who ask for less motion.
+ */
+@keyframes pm-sweep {
+  from {
+    background-size: 0% 100%;
+  }
+  to {
+    background-size: 100% 100%;
+  }
+}
+
+.proof-mark {
+  background-color: transparent;
+  background-image: linear-gradient(var(--mark), var(--mark));
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  color: inherit;
+  animation: pm-sweep var(--duration-slow) var(--ease-out-soft) var(--duration-base) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proof-mark {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

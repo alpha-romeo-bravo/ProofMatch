@@ -1,30 +1,30 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import { MotionConfig } from "motion/react";
 import { AskQuestion } from "@/features/followup/AskQuestion";
-import { OfferCard } from "@/features/offers/OfferCard";
+import { OfferList } from "@/features/offers/OfferList";
+import { quotesAtLoad } from "@/features/offers/arrivals";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RunSnapshot, RunStatus } from "@/lib/api/types";
+import { skeletonDelayMs } from "@/lib/motion";
+import { useAfterDelay } from "@/lib/useAfterDelay";
+import { ConnectionStatus } from "./ConnectionStatus";
+import { DegradedBanner } from "./DegradedBanner";
+import { ErrorPanel } from "./ErrorPanel";
 import { IntentChips } from "./IntentChips";
+import { NoMatch } from "./NoMatch";
 import { degradedLines } from "./degradedText";
 import { PartnerProgress } from "./PartnerProgress";
 import { Questions } from "./Questions";
-import { reasonTexts } from "./reasonText";
 import { redactionText } from "./redactionText";
 import { isTerminalStatus } from "./runReducer";
+import { offersReadyText, statusLine } from "./statusLine";
 import { useRunEvents } from "./useRunEvents";
 
-const WORKING_TEXT: Partial<Record<RunStatus, string>> = {
-  RECEIVED: "Reading your request",
-  PARSING: "Reading your request",
-  QUOTING: "Asking lenders",
-  RANKING: "Comparing offers",
-};
-
 const BEFORE_QUOTES: readonly RunStatus[] = ["RECEIVED", "PARSING", "NEEDS_INPUT"];
-
-const NO_REASONS_TEXT = "Lenders that could serve you did not make an offer.";
 
 function failureText(code: string | undefined): string {
   switch (code) {
@@ -37,20 +37,13 @@ function failureText(code: string | undefined): string {
   }
 }
 
-function offersReadyText(count: number): string {
-  return count === 1 ? "1 offer ready" : `${count} offers ready`;
-}
+const LOST_TOUCH_TEXT = "We lost touch with your search. Try again to pick up where it left off.";
 
 function SkeletonCards() {
-  // Placeholders fade in after a short delay, so a fast reply never flashes them.
   return (
     <ul aria-hidden="true" className="flex flex-col gap-4">
       {[0, 1, 2].map((slot) => (
-        <li
-          key={slot}
-          className="h-44 animate-fade rounded-card bg-line/60"
-          style={{ animationDelay: "150ms" }}
-        />
+        <li key={slot} className="h-44 animate-fade rounded-card bg-line/60" />
       ))}
     </ul>
   );
@@ -65,135 +58,115 @@ export function RunView({
   snapshot: RunSnapshot;
   requestId: string;
 }) {
-  const state = useRunEvents(runId, snapshot);
+  const { state, link } = useRunEvents(runId, snapshot);
+  // The offers on the page when it opened; any that arrive after it enter with motion.
+  const [present] = useState(() => quotesAtLoad(snapshot));
   const finished = isTerminalStatus(state.status);
   const failed = state.status === "FAILED";
   const cancelled = state.status === "CANCELLED";
   const quoting = !BEFORE_QUOTES.includes(state.status) || Object.keys(state.partners).length > 0;
-  const noMatchReasons = reasonTexts(state.noMatch?.reasonCodes ?? []);
-  const workingText = WORKING_TEXT[state.status];
+  const line = statusLine(state.status, state.offers.length);
   const checking = state.status === "EXPLAINING" || state.status === "VERIFYING";
   const waiting = state.status === "NEEDS_INPUT" && state.questions !== null;
   const removedText = redactionText(state.redaction);
   const degraded = degradedLines(state.degradedReasons);
+  const waitingForOffers = state.offers.length === 0 && !finished && !waiting;
+  // Placeholders show only for a wait that lasts, so a fast reply never flashes them.
+  const showSkeleton = useAfterDelay(waitingForOffers, skeletonDelayMs);
   const askable =
     (state.status === "COMPLETED" || state.status === "COMPLETED_DEGRADED") &&
     state.offers.length > 0;
 
   return (
-    <main id="main" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="font-display text-3xl leading-display text-ink">Your offers</h1>
-        <Badge variant="neutral">Demo data</Badge>
-      </div>
-
-      <IntentChips chips={state.intent} />
-
-      {removedText ? <p className="text-sm text-muted">{removedText}</p> : null}
-
-      {!finished && workingText ? <p className="text-sm text-muted">{workingText}</p> : null}
-
-      {waiting && state.questions ? <Questions runId={runId} questions={state.questions} /> : null}
-
-      {quoting && !cancelled ? (
-        <PartnerProgress contacted={state.contacted} partners={state.partners} />
-      ) : null}
-
-      {degraded.length > 0 ? (
-        <div className="flex flex-col gap-1 rounded-control bg-caution-tint px-4 py-3 text-sm text-caution">
-          {degraded.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
+    <MotionConfig reducedMotion="user">
+      <main id="main" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-3xl leading-display text-ink">Your offers</h1>
+          <Badge variant="neutral">Demo data</Badge>
         </div>
-      ) : null}
 
-      {failed ? (
-        <div role="alert" className="flex flex-col gap-3 rounded-card bg-danger-tint p-5">
-          <h2 className="text-xl font-medium text-danger">This search did not finish</h2>
-          <p className="text-base text-ink">{failureText(state.failure?.code)}</p>
-          <p className="text-sm text-ink">
-            Request id <code className="font-mono">{requestId}</code>
+        {state.intent.length > 0 || !finished ? (
+          // The row keeps its height before the chips arrive, so nothing below it moves.
+          <div className="min-h-7">
+            <IntentChips chips={state.intent} />
+          </div>
+        ) : null}
+
+        {removedText ? <p className="text-sm text-muted">{removedText}</p> : null}
+
+        {line ? (
+          <p role={checking ? "status" : undefined} className="text-sm text-muted">
+            {line}
           </p>
-          <div>
+        ) : null}
+
+        {waiting && state.questions ? (
+          <Questions runId={runId} questions={state.questions} />
+        ) : null}
+
+        {quoting && !cancelled ? (
+          <PartnerProgress contacted={state.contacted} partners={state.partners} />
+        ) : null}
+
+        <DegradedBanner lines={degraded} />
+
+        {failed ? (
+          <ErrorPanel sentence={failureText(state.failure?.code)} requestId={requestId}>
             <Button asChild>
-              <Link href="/">{state.failure?.retryable ? "Try again" : "Start a new search"}</Link>
+              <Link href="/">Try again</Link>
             </Button>
-          </div>
-        </div>
-      ) : null}
+          </ErrorPanel>
+        ) : null}
 
-      {cancelled ? (
-        <div className="flex flex-col gap-3">
-          <p className="text-base text-ink">This search was cancelled.</p>
-          <div>
-            <Button asChild>
-              <Link href="/">Start a new search</Link>
+        {link.kind === "error" && !finished ? (
+          <ErrorPanel sentence={LOST_TOUCH_TEXT} requestId={link.requestId}>
+            <Button type="button" onClick={() => window.location.reload()}>
+              Try again
             </Button>
+          </ErrorPanel>
+        ) : null}
+
+        {cancelled ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-base text-ink">This search was cancelled.</p>
+            <div>
+              <Button asChild>
+                <Link href="/">Start a new search</Link>
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      <p role="status" className="sr-only">
-        {state.offers.length > 0 ? offersReadyText(state.offers.length) : ""}
-      </p>
+        <ConnectionStatus link={link} />
 
-      {checking ? (
-        <p role="status" className="text-sm text-muted">
-          Checking explanations…
+        <p role="status" className="sr-only">
+          {state.offers.length > 0 ? offersReadyText(state.offers.length) : ""}
         </p>
-      ) : null}
 
-      {state.offers.length > 0 ? (
-        <ol aria-label="Ranked offers" className="flex flex-col gap-4">
-          {state.offers.map((offer, index) => (
-            <li
-              key={offer.quote_id}
-              className="animate-rise"
-              style={{ animationDelay: `${Math.min(index, 3) * 50}ms` }}
-            >
-              <OfferCard
-                runId={runId}
-                offer={offer}
-                claims={state.claims[offer.quote_id]}
-                removed={state.removed[offer.quote_id]}
-              />
-            </li>
-          ))}
-        </ol>
-      ) : finished && !failed && !cancelled ? (
-        <div className="flex flex-col gap-3">
-          <h2 className="text-xl font-medium text-ink">No offers matched</h2>
-          {noMatchReasons.length > 0 ? (
-            <>
-              <p className="text-base text-muted">Lenders could not offer a loan because:</p>
-              <ul className="flex list-disc flex-col gap-1 pl-5 text-base text-ink">
-                {noMatchReasons.map((text) => (
-                  <li key={text}>{text}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="text-base text-muted">{NO_REASONS_TEXT}</p>
-          )}
-          <div>
-            <Button asChild>
-              <Link href="/">Start a new search</Link>
-            </Button>
-          </div>
-        </div>
-      ) : !finished && !waiting ? (
-        <SkeletonCards />
-      ) : null}
+        {state.offers.length > 0 ? (
+          <OfferList
+            runId={runId}
+            offers={state.offers}
+            claims={state.claims}
+            removed={state.removed}
+            present={present}
+          />
+        ) : finished && !failed && !cancelled ? (
+          <NoMatch runId={runId} reasonCodes={state.noMatch?.reasonCodes ?? []} />
+        ) : showSkeleton ? (
+          <SkeletonCards />
+        ) : null}
 
-      {askable ? (
-        <AskQuestion
-          runId={runId}
-          offers={state.offers.map((offer) => ({
-            quoteId: offer.quote_id,
-            name: offer.partner_display_name,
-          }))}
-        />
-      ) : null}
-    </main>
+        {askable ? (
+          <AskQuestion
+            runId={runId}
+            offers={state.offers.map((offer) => ({
+              quoteId: offer.quote_id,
+              name: offer.partner_display_name,
+            }))}
+          />
+        ) : null}
+      </main>
+    </MotionConfig>
   );
 }

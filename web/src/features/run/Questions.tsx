@@ -88,9 +88,13 @@ function ChoiceChips({
 export function Questions({
   runId,
   questions,
+  heading = "A few details first",
+  submitLabel = "Continue",
 }: {
   runId: string;
   questions: readonly InputQuestion[];
+  heading?: string;
+  submitLabel?: string;
 }) {
   const router = useRouter();
   const id = useId();
@@ -196,7 +200,7 @@ export function Questions({
       className="flex flex-col gap-5 rounded-card border border-line bg-surface p-5"
     >
       <h2 id={`${id}-heading`} className="text-xl font-medium text-ink">
-        A few details first
+        {heading}
       </h2>
 
       {questions.map((question) => {
@@ -280,7 +284,7 @@ export function Questions({
 
       <div>
         <Button type="submit" disabled={pending}>
-          Continue
+          {submitLabel}
         </Button>
       </div>
     </form>

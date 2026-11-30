@@ -68,6 +68,16 @@ describe("design tokens", () => {
   });
 });
 
+describe("floating-layer shadow", () => {
+  it("is one soft shadow of the ink colour, reachable as a utility, with no raw colour", () => {
+    const root = /:root\s*\{([^}]*)\}/.exec(css)![1];
+    const token = /--elevation-float\s*:\s*([^;]+);/.exec(root)?.[1] ?? "";
+    expect(token).toContain("var(--ink)");
+    expect(token).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
+    expect(css).toMatch(/--shadow-float\s*:\s*var\(--elevation-float\)\s*;/);
+  });
+});
+
 describe("contrastRatio", () => {
   it("is 21 for black on white and symmetric", () => {
     expect(contrastRatio("#000000", "#FFFFFF")).toBeCloseTo(21, 5);

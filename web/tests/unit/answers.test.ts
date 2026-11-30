@@ -109,3 +109,29 @@ describe("fieldsWithProblems", () => {
     expect(fieldsWithProblems(null)).toEqual([]);
   });
 });
+
+describe("buildAnswers for the repayment term", () => {
+  const term: InputQuestion = {
+    field: "preferred_term",
+    prompt: "How long do you want to repay over?",
+    kind: "choice",
+    choices: [
+      { value: "24", label: "24 months" },
+      { value: "36", label: "36 months" },
+    ],
+  };
+
+  it("sends the term as a whole number of months, as the API requires", () => {
+    expect(buildAnswers([term], { preferred_term: "36" })).toEqual({
+      ok: true,
+      answers: { preferred_term: 36 },
+    });
+  });
+
+  it("refuses a term that is not a whole number of months", () => {
+    expect(buildAnswers([term], { preferred_term: "soon" })).toEqual({
+      ok: false,
+      problems: { preferred_term: "missing" },
+    });
+  });
+});

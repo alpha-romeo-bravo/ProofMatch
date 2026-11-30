@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { ClaimList } from "@/features/offers/OfferClaims";
 import { removedClaimsText } from "@/features/offers/evidenceText";
 import { redactionText } from "@/features/run/redactionText";
@@ -11,7 +10,7 @@ import { labelGroups, type OfferName } from "./groupClaims";
  * One question and how it ended. The question is the person's own words with
  * personal details masked, shown as text. Under it are the claims that passed
  * verification, under the name of the offer each is about and each opening its
- * source, or the sentence the server sends for a question it could not answer.
+ * proof, or the sentence the server sends for a question it could not answer.
  */
 export function FollowUpAnswer({
   runId,
@@ -22,7 +21,6 @@ export function FollowUpAnswer({
   answer: QuestionAnswer;
   offers: readonly OfferName[];
 }) {
-  const [openId, setOpenId] = useState<string | null>(null);
   const removedDetails = redactionText(answer.redaction, "question");
   const groups = labelGroups(answer.offers, offers);
 
@@ -36,7 +34,7 @@ export function FollowUpAnswer({
           {group.name !== null ? (
             <h3 className="text-sm break-words text-muted">{group.name}</h3>
           ) : null}
-          <ClaimList runId={runId} claims={group.claims} openId={openId} onOpenChange={setOpenId} />
+          <ClaimList runId={runId} claims={group.claims} />
         </section>
       ))}
       {answer.message ? <p className="text-base text-ink">{answer.message}</p> : null}
