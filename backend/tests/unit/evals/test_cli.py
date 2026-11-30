@@ -38,13 +38,30 @@ def _passing(title: str = "Extraction") -> Section:
     return Section(title=title, rows=[MetricRow("amount", Rate(3, 4))])
 
 
-def test_the_registry_starts_empty() -> None:
-    assert cli.SUITES == {}
+def test_the_offline_suites_are_registered_in_order_and_none_supports_live() -> None:
+    assert list(cli.SUITES) == ["redaction", "mutations", "invariance"]
+    assert [suite.name for suite in cli.SUITES.values()] == list(cli.SUITES)
+    assert not any(suite.live for suite in cli.SUITES.values())
+
+
+def test_the_registered_suites_run_offline_and_the_run_passes(tmp_path: Path) -> None:
+    assert cli.main(["run", "--mode", "offline", "--out", str(tmp_path)], now=NOW) == 0
+
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert [section["title"] for section in latest["sections"]] == [
+        "Redaction",
+        "Verifier mutations",
+        "Ranking invariance",
+    ]
+    assert all(section["failures"] == [] for section in latest["sections"])
+    assert set(latest["meta"]["datasets"]) == {"redaction", "mutations"}
 
 
 def test_an_offline_run_with_no_suites_writes_an_empty_report(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(cli, "SUITES", {})
+
     code = cli.main(["run", "--mode", "offline", "--out", str(tmp_path)], now=NOW)
 
     assert code == 0
@@ -54,7 +71,8 @@ def test_an_offline_run_with_no_suites_writes_an_empty_report(
     assert str(tmp_path / "20260304T050607Z") in capsys.readouterr().out
 
 
-def test_the_mode_defaults_to_offline(tmp_path: Path) -> None:
+def test_the_mode_defaults_to_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "SUITES", {})
     assert cli.main(["run", "--out", str(tmp_path)], now=NOW) == 0
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["meta"]["mode"] == "offline"
@@ -100,7 +118,7 @@ def test_an_unknown_suite_is_a_usage_error(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_any_suite_name_is_unknown_while_the_registry_is_empty(tmp_path: Path) -> None:
+def test_a_name_that_is_not_registered_is_unknown(tmp_path: Path) -> None:
     assert cli.main(["run", "--suite", "extraction", "--out", str(tmp_path)], now=NOW) == 2
 
 

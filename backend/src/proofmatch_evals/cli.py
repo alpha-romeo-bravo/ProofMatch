@@ -12,6 +12,7 @@ from pathlib import Path
 
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
 from proofmatch_evals.report import Report, Section, write_report
+from proofmatch_evals.suites import invariance, mutations, redaction
 
 __all__ = ["DEFAULT_OUT", "REPO_ROOT", "SUITES", "RunRequest", "Suite", "main"]
 
@@ -44,7 +45,14 @@ class Suite:
 
 
 #: The suites by name, in the order they run.
-SUITES: dict[str, Suite] = {}
+SUITES: dict[str, Suite] = {
+    suite.name: suite
+    for suite in (
+        Suite(redaction.NAME, redaction.run),
+        Suite(mutations.NAME, mutations.run),
+        Suite(invariance.NAME, invariance.run),
+    )
+}
 
 
 def _positive_int(text: str) -> int:
