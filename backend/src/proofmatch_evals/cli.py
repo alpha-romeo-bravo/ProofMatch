@@ -1,0 +1,390 @@
+"""``python -m proofmatch_evals``: run suites and write a report, or work with the labels.
+
+``run`` runs suites. ``gate`` runs the offline suites and holds them to the recorded baseline.
+``labels export`` writes the sentences of a report as a sheet for a person
+to label and ``labels import`` stores the labels of a filled sheet. Paths that are not absolute
+are read from the repository root.
+
+Exit codes: 0 when everything held, 1 when a suite or gate failed, 2 for a usage error.
+"""
+
+import argparse
+import json
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from proofmatch_evals import gate, labels
+from proofmatch_evals.cases import DatasetError
+from proofmatch_evals.labels import LABELS_PATH
+from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
+from proofmatch_evals.providers import CallBudget, ModeNotSupported
+from proofmatch_evals.report import ALL_CASES, Report, Section, write_report
+from proofmatch_evals.stack import StackUnavailable, calls_left_today
+from proofmatch_evals.suites import (
+    fairness,
+    followup,
+    injection,
+    intent,
+    invariance,
+    judge,
+    mutations,
+    redaction,
+    retrieval,
+    scenarios,
+    variants,
+)
+
+__all__ = [
+    "DEFAULT_OUT",
+    "LABELS_PATH",
+    "REPO_ROOT",
+    "SUITES",
+    "RunRequest",
+    "Suite",
+    "main",
+    "resolve_path",
+]
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+
+#: The name of the row that counts the model's answers that could not be used.
+UNUSABLE_ROW = "unusable answers"
+_COST = "estimated cost: $0 on the free tier (no billing account is linked)"
+DATASETS_DIR = REPO_ROOT / "evals" / "datasets"
+CASSETTES_DIR = REPO_ROOT / "evals" / "cassettes"
+DEFAULT_OUT = REPO_ROOT / "evals" / "reports"
+
+
+@dataclass(frozen=True, slots=True)
+class RunRequest:
+    """What a suite is told about the run."""
+
+    mode: Mode
+    #: The number of model calls the person running a live pass agreed to; ``None`` otherwise.
+    planned_calls: int | None
+    datasets_dir: Path
+    cassettes_dir: Path
+    #: The file of labels a person has given to shown sentences.
+    labels_path: Path = LABELS_PATH
+    #: The model calls a live run may make, shared by every suite of the run; ``None`` otherwise.
+    budget: CallBudget | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Suite:
+    name: str
+    run: Callable[[RunRequest], Section]
+    #: Whether the suite can make real model calls.
+    live: bool = False
+    #: Whether the suite needs a model's answers, so it cannot run offline.
+    needs_model: bool = False
+    #: Whether the suite needs the eval database, so a run without a name leaves it out offline.
+    needs_database: bool = False
+    #: The most model calls a live pass of the suite may make, read from its dataset.
+    estimate: Callable[[Path], int] | None = None
+
+
+#: The suites by name, in the order they run.
+SUITES: dict[str, Suite] = {
+    suite.name: suite
+    for suite in (
+        Suite(redaction.NAME, redaction.run),
+        Suite(
+            mutations.NAME,
+            mutations.run,
+            live=True,
+            estimate=mutations.estimate,
+        ),
+        Suite(invariance.NAME, invariance.run),
+        Suite(intent.NAME, intent.run, live=True, needs_model=True, estimate=intent.estimate),
+        Suite(judge.NAME, judge.run, live=True, needs_model=True, estimate=judge.estimate),
+        Suite(
+            injection.NAME,
+            injection.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=injection.estimate,
+        ),
+        Suite(
+            scenarios.NAME,
+            scenarios.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=scenarios.estimate,
+        ),
+        Suite(
+            followup.NAME,
+            followup.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=followup.estimate,
+        ),
+        Suite(
+            variants.NAME,
+            variants.run,
+            live=True,
+            needs_model=True,
+            needs_database=True,
+            estimate=variants.estimate,
+        ),
+        Suite(
+            fairness.NAME,
+            fairness.run,
+            live=True,
+            needs_model=True,
+            estimate=fairness.estimate,
+        ),
+        Suite(retrieval.NAME, retrieval.run, needs_database=True),
+    )
+}
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="proofmatch_evals", description="Run the evals.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", help="run suites and write a report")
+    run.add_argument(
+        "--suite",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a suite to run; repeat for several (default: all)",
+    )
+    run.add_argument("--mode", choices=MODES, default="offline", help="default: offline")
+    run.add_argument(
+        "--planned-calls",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="the number of model calls you agree to; required for live",
+    )
+    run.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT,
+        help="where reports go (default: evals/reports at the repository root)",
+    )
+    held = commands.add_parser("gate", help="hold the offline suites to the recorded baseline")
+    held.add_argument(
+        "--baseline",
+        type=Path,
+        default=gate.DEFAULT_BASELINE,
+        help="the baseline file (default: evals/baseline.json at the repository root)",
+    )
+    held.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="record the current numbers as the baseline; by hand only",
+    )
+    tool = commands.add_parser("labels", help="export sentences to label or import labels")
+    actions = tool.add_subparsers(dest="action", required=True)
+    export = actions.add_parser("export", help="write the sentences of a report as a sheet")
+    export.add_argument("--report", type=Path, required=True, help="a report.json file")
+    export.add_argument("--out", type=Path, required=True, help="the sheet to write (a CSV)")
+    stored = actions.add_parser("import", help="store the labels of a filled sheet")
+    stored.add_argument("sheet", type=Path, help="the filled sheet (a CSV)")
+    return parser
+
+
+def resolve_path(path: Path) -> Path:
+    """``path`` as given when it is absolute, else read from the repository root."""
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def _failed(message: str) -> int:
+    print(f"proofmatch_evals: error: {message}", file=sys.stderr)
+    return EXIT_FAILED
+
+
+def _export_labels(report: Path, out: Path) -> int:
+    source, target = resolve_path(report), resolve_path(out)
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return _failed(f"{source.name}: the report cannot be read")
+    try:
+        sheet = labels.export(data)
+    except labels.LabelError as error:
+        return _failed(str(error))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(sheet.encode("utf-8"))
+    print(target)
+    return EXIT_OK
+
+
+def _import_labels(sheet: Path) -> int:
+    source = resolve_path(sheet)
+    try:
+        # A spreadsheet program may put a byte order mark in front of the first column name.
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return _failed(f"{source.name}: the sheet cannot be read")
+    try:
+        found = labels.import_(text)
+        stored = labels.merge(labels.load(LABELS_PATH), found)
+    except labels.LabelError as error:
+        return _failed(str(error))
+    labels.save(LABELS_PATH, stored)
+    print(f"labels stored: {len(found)} from the sheet, {len(stored)} in all")
+    return EXIT_OK
+
+
+def _attempt(suite: Suite, request: RunRequest) -> Section:
+    try:
+        return suite.run(request)
+    except ModeNotSupported as error:
+        return Section(title=suite.name, rows=[], failures=[f"{suite.name}: {error}"])
+    except Exception as error:
+        # The exception's message may hold case text, so only its type is recorded.
+        return Section(
+            title=suite.name, rows=[], failures=[f"the suite stopped with {type(error).__name__}"]
+        )
+
+
+def _unusable(section: Section) -> int:
+    """How many answers the section could not use: the all-cases rows that count them (a suite
+    may count more than one kind), else its own."""
+    everything = [r for r in section.rows if r.name.startswith(f"{ALL_CASES}{UNUSABLE_ROW}")]
+    own = [r for r in section.rows if r.name.startswith(UNUSABLE_ROW)]
+    return sum(row.rate.k for row in everything or own)
+
+
+def _run_suite(suite: Suite, request: RunRequest) -> Section:
+    refused_before = request.budget.refused if request.budget is not None else 0
+    section = _attempt(suite, request)
+    failures = list(section.failures)
+    if request.budget is not None and request.budget.refused > refused_before:
+        failures.append(f"{suite.name}: stopped at the planned model calls")
+    unusable = _unusable(section)
+    if request.mode == "replay" and unusable:
+        failures.append(f"{suite.name}: {unusable} unusable answers")
+    return replace(section, failures=failures) if failures != section.failures else section
+
+
+def _gate(baseline: Path, update: bool) -> int:
+    """Run the offline suites, and the model suites that have recordings, against the baseline."""
+    models = {name: suite.needs_database for name, suite in SUITES.items() if suite.needs_model}
+    replayed, notices = gate.plan(models, CASSETTES_DIR)
+    sections: dict[str, Section] = {}
+    plan: list[tuple[str, Mode]] = [(name, "offline") for name in gate.OFFLINE_SUITES]
+    plan.extend((name, "replay") for name in replayed)
+    for name, mode in plan:
+        request = RunRequest(
+            mode=mode,
+            planned_calls=None,
+            datasets_dir=DATASETS_DIR,
+            cassettes_dir=CASSETTES_DIR,
+            labels_path=LABELS_PATH,
+        )
+        sections[name] = _run_suite(SUITES[name], request)
+    return gate.run(sections, resolve_path(baseline), update=update, notices=notices)
+
+
+def _live_budget(selected: Sequence[Suite], planned: int) -> CallBudget | str:
+    """The budget of a live pass, or why it may not start. It prints the calls it would make.
+
+    The budget is the planned calls, or the calls left today when that is fewer; every provider
+    of the run draws from it.
+    """
+    try:
+        total = sum(suite.estimate(DATASETS_DIR) for suite in selected if suite.estimate)
+    except DatasetError as error:
+        return str(error)
+    print(f"planned model calls: {total}")
+    print(_COST)
+    if planned != total:
+        return f"--planned-calls must equal the planned model calls ({total})"
+    try:
+        left = calls_left_today()
+    except StackUnavailable as error:
+        return str(error)
+    except Exception:
+        # Settings that cannot be read may name a value; only a plain line is shown.
+        return "the model calls left today could not be counted"
+    if total > left:
+        return f"{total} planned model calls are more than the {left} left today"
+    return CallBudget(min(planned, left))
+
+
+def _usage_error(message: str) -> int:
+    print(f"proofmatch_evals: error: {message}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> int:
+    try:
+        args = _build_parser().parse_args(argv)
+    except SystemExit as stop:
+        return stop.code if isinstance(stop.code, int) else EXIT_USAGE
+
+    if args.command == "labels":
+        if args.action == "export":
+            return _export_labels(args.report, args.out)
+        return _import_labels(args.sheet)
+
+    if args.command == "gate":
+        return _gate(args.baseline, args.update_baseline)
+
+    unknown = [name for name in args.suite if name not in SUITES]
+    if unknown:
+        known = ", ".join(SUITES) or "none"
+        return _usage_error(f"unknown suite {', '.join(unknown)} (known: {known})")
+
+    mode: Mode = args.mode
+    budget: CallBudget | None = None
+    if args.suite:
+        selected = [SUITES[name] for name in args.suite]
+    else:
+        # Without a name, offline runs every suite that needs neither a model's answers nor the
+        # eval database.
+        selected = [
+            s
+            for s in SUITES.values()
+            if mode != "offline" or not (s.needs_model or s.needs_database)
+        ]
+    if mode == "live":
+        if args.planned_calls is None:
+            return _usage_error("live mode needs --planned-calls")
+        if not any(suite.live for suite in selected):
+            return _usage_error("no suite supports live mode")
+        unsupported = [suite.name for suite in selected if not suite.live]
+        if unsupported:
+            return _usage_error(f"these suites do not support live mode: {', '.join(unsupported)}")
+        planned = _live_budget(selected, args.planned_calls)
+        if isinstance(planned, str):
+            return _usage_error(planned)
+        budget = planned
+
+    request = RunRequest(
+        mode=mode,
+        planned_calls=args.planned_calls,
+        datasets_dir=DATASETS_DIR,
+        cassettes_dir=CASSETTES_DIR,
+        labels_path=LABELS_PATH,
+        budget=budget,
+    )
+    sections = [_run_suite(suite, request) for suite in selected]
+    datasets = [dataset for section in sections for dataset in section.datasets]
+    models = {role: name for section in sections for role, name in section.models.items()}
+    report = Report(meta=collect_meta(mode, datasets, models), sections=sections)
+    folder = write_report(report, args.out, now or datetime.now(UTC))
+    print(folder)
+    return EXIT_FAILED if report.failed else EXIT_OK

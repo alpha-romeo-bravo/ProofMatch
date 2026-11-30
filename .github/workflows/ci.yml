@@ -60,6 +60,8 @@ jobs:
       - run: uv run lint-imports
       - name: Unit tests
         run: uv run pytest
+      - name: Eval gate
+        run: uv run python -m proofmatch_evals gate
       - name: Integration tests
         run: uv run pytest -m "integration and not live"
 

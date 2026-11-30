@@ -17,6 +17,8 @@
     "e2e:drills": "node scripts/drills.mjs",
     "migrate": "uv --directory backend run alembic upgrade head",
     "seed": "uv --directory backend run python -m proofmatch.seed",
+    "eval": "uv --directory backend run python -m proofmatch_evals",
+    "eval:gate": "uv --directory backend run python -m proofmatch_evals gate",
     "gen:api": "uv --directory backend run python -m proofmatch.api.export_openapi ../web/src/lib/api/openapi.json && pnpm --dir web exec openapi-typescript src/lib/api/openapi.json -o src/lib/api/schema.d.ts",
     "check:api-drift": "pnpm gen:api && git diff --exit-code -- web/src/lib/api",
     "check": "pnpm lint && pnpm typecheck && pnpm test"

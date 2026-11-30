@@ -107,7 +107,7 @@ def _coerce[E: Enum](name: str, enum_type: type[E], value: Any) -> E | None:
 # --- numbers in evidence ------------------------------------------------------------------
 
 _NUMBER: Final = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?")
-_THOUSAND: Final = re.compile(r"\s*(?:k|thousand)\b", re.IGNORECASE)
+_THOUSAND: Final = re.compile(r"\s*(?:k|thousand|grand)\b", re.IGNORECASE)
 _YEARS: Final = re.compile(r"\s*(?:years?|yrs?)\b", re.IGNORECASE)
 _MONTHS: Final = re.compile(r"\s*(?:months?|mos?)\b", re.IGNORECASE)
 
@@ -129,8 +129,9 @@ def _whole(value: Decimal) -> int | None:
 def parse_money_cents(text: str) -> int | None:
     """The one amount in ``text`` as cents, or ``None``.
 
-    Reads ``$8,000``, ``8000``, ``8k``, ``8.5k``, ``8 thousand`` and ``$4,000.50``. Text with no
-    number, several numbers, a fraction of a cent or more than ``MAX_MONEY_CENTS`` gives ``None``.
+    Reads ``$8,000``, ``8000``, ``8k``, ``8.5k``, ``8 thousand``, ``3 grand`` and ``$4,000.50``.
+    Text with no number, several numbers, a fraction of a cent or more than ``MAX_MONEY_CENTS``
+    gives ``None``.
     """
     found = _numbers(text)
     if len(found) != 1:
