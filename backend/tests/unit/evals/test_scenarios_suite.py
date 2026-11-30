@@ -392,7 +392,10 @@ def test_the_shipped_dataset_has_enough_cases_of_every_kind() -> None:
     assert any(case.no_match for case in parsed)
     assert any(case.conditional_fee for case in parsed)
     assert any(case.answers for case in parsed)
-    assert all(case.author == "drafted" and case.reviewed_by == "" for case in dataset.cases)
+    assert all(
+        case.author == "drafted" and (case.split == "test" or case.reviewed_by == "")
+        for case in dataset.cases
+    )
     assert len({case.message for case in parsed}) == len(parsed)
 
 
@@ -513,3 +516,7 @@ async def test_a_run_that_could_not_use_a_model_answer_is_an_unusable_answer(
     assert _counts(section, "unusable answers") == (1, 2)
     assert _counts(section, "runs degraded") == (2, 2)
     assert section.failures == []
+
+
+def test_a_scenario_can_make_the_calls_of_a_matched_run() -> None:
+    assert scenarios.scope_calls(DATASETS)("scenario-01") == scenarios.MATCHED_RUN_CALLS

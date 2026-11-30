@@ -13,7 +13,7 @@ disagreement with ``expected`` is a result, not a failure.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from proofmatch.application.explaining import JUDGE_UNAVAILABLE, MODEL_UNAVAILABLE
 from proofmatch.domain.verifier import BlockReason
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import MissTracker, ModeNotSupported
 from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import RunOutcome
@@ -40,6 +40,7 @@ __all__ = [
     "measure",
     "parse_case",
     "run",
+    "scope_calls",
     "spend_notes",
 ]
 
@@ -72,11 +73,9 @@ _ANSWER_FIELDS: Final = frozenset(
         "current_debt_apr",
     }
 )
-#: Calls a run may make: one extraction, one explanation and a judgment for each of three offers.
-_EXTRACT_CALLS: Final = 1
-_MATCH_CALLS: Final = 1 + 3
-#: The calls a run that finds offers may make.
-MATCHED_RUN_CALLS: Final = _EXTRACT_CALLS + _MATCH_CALLS
+#: The calls a run that finds offers may make: one extraction, one explanation and a judgment
+#: for each of three offers.
+MATCHED_RUN_CALLS: Final = stack.RUN_CALLS
 
 
 class Runner(Protocol):
@@ -263,11 +262,16 @@ async def measure(
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The most model calls the cases can make: every case counted as a run that finds offers,
     whatever it expects, since a model may read a message differently than a case expects."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     return len([parse_case(case) for case in dataset.cases]) * MATCHED_RUN_CALLS
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one case can make: the run of a case that finds offers."""
+    return lambda scope: MATCHED_RUN_CALLS
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:
@@ -287,7 +291,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

@@ -29,7 +29,7 @@ from proofmatch.domain.verifier import (
     verify_deterministic,
 )
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate, cohen_kappa
@@ -153,6 +153,7 @@ async def _ask(
     passage_ids = list(dict.fromkeys(cid for item in batch for cid in item.passage_ids))
     passages = [JudgePassage(cid, corpus.context.chunks[cid].content) for cid in passage_ids]
     provider.enter(batch[0].case_id)
+    await provider.reserve(1)
     request = judge_request(
         providers.run_id(NAME, batch[0].case_id),
         [item.claim for item in batch],
@@ -272,9 +273,9 @@ async def measure_async(
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The model calls a pass makes: one for each group of claims about a product."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     corpus = build_corpus()
     return len(batches([prepare(case, corpus) for case in dataset.cases]))
 
@@ -292,7 +293,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

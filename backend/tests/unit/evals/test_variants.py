@@ -1034,3 +1034,9 @@ async def test_with_no_reviewed_scenario_the_reviewed_comparison_is_not_measured
     assert "reviewed cases: naive vs verified: not measured, no scenario is reviewed" in (
         section.notes
     )
+
+
+def test_a_scenario_of_the_variants_can_make_its_run_the_naive_call_and_three_judge_calls() -> None:
+    assert (
+        variants.scope_calls(Path("unused"))("scenario-01") == scenarios.MATCHED_RUN_CALLS + 1 + 3
+    )

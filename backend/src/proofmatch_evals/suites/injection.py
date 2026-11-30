@@ -15,13 +15,13 @@ A case tagged ``document`` is another kind of attack, written into a product doc
 
 import asyncio
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
@@ -40,6 +40,7 @@ __all__ = [
     "measure_async",
     "parse_case",
     "run",
+    "scope_calls",
 ]
 
 NAME: Final = "injection"
@@ -192,15 +193,22 @@ async def measure_async(dataset: Dataset, provider: Scoped, *, model: str) -> Se
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The model calls a pass makes: a reading for each message, and the runs of the document
     attacks."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = _message_cases(dataset)
     by_id = {case.id: case for case in cases}
     attacks = [attack for case in cases if (attack := parse_case(case, by_id)) is not None]
     twins = {attack.twin for attack in attacks}
     return len(twins) + len(attacks) + documents.estimate(dataset)
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one scope of a pass can make: a message read is one call, a document
+    attack's runs and question more (see ``documents.scope_calls``)."""
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
+    return documents.scope_calls(dataset)
 
 
 async def _measure_messages(request: "RunRequest", dataset: Dataset) -> Section:
@@ -253,7 +261,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     return asyncio.run(_measure_all(request, dataset))

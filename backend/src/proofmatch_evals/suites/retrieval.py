@@ -148,7 +148,7 @@ async def _measure_in_stack(dataset: Dataset, cases: Sequence[ParsedCase]) -> Se
 
 def run(request: "RunRequest") -> Section:
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     cases, problems = parse_dataset(dataset, generate_catalog())

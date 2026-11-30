@@ -193,7 +193,10 @@ def test_the_shipped_dataset_loads_and_every_case_can_be_used(catalog: Catalog) 
     assert problems == []
     assert len(parsed) == len(dataset.cases) >= 20
     assert {case.split for case in dataset.cases} == {"dev", "test"}
-    assert all(case.author == "drafted" and case.reviewed_by == "" for case in dataset.cases)
+    assert all(
+        case.author == "drafted" and (case.split == "test" or case.reviewed_by == "")
+        for case in dataset.cases
+    )
     assert len({case.input["query"] for case in dataset.cases}) == len(dataset.cases)
 
 

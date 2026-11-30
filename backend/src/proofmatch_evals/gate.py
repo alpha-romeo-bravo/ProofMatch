@@ -18,12 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from proofmatch_evals.cases import Split
 from proofmatch_evals.meta import REPO_ROOT
 from proofmatch_evals.report import Better, MetricRow, Section
 
 __all__ = [
     "DEFAULT_BASELINE",
     "OFFLINE_SUITES",
+    "RECORDED_SPLIT",
     "BaselineError",
     "Comparison",
     "Counts",
@@ -39,6 +41,10 @@ DEFAULT_BASELINE: Final = REPO_ROOT / "evals" / "baseline.json"
 
 #: The suites the gate always runs: they need no database, no network and no model.
 OFFLINE_SUITES: Final = ("redaction", "mutations", "invariance")
+
+#: The split of the cases the recordings cover. The model suites the gate replays run over this
+#: split only; the offline suites run over every case.
+RECORDED_SPLIT: Final[Split] = "test"
 
 _VERSION: Final = 1
 _COMPLETE_PREFIX: Final = "invariance/"

@@ -389,7 +389,7 @@ def test_the_shipped_dataset_has_fifty_pairs_of_each_kind_all_ready_to_judge() -
 
     assert len(dataset.cases) >= 50
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     assert {item.label for item in prepared} == {"supported", "unsupported", "contradicted"}
     for label in ("supported", "unsupported", "contradicted"):
         assert sum(item.label == label for item in prepared) >= 10

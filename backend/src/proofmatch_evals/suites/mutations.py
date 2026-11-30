@@ -38,7 +38,7 @@ from proofmatch.domain.verifier import (
 )
 from proofmatch.seed.generator import Catalog, generate_catalog, product_id
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import Scoped
 from proofmatch_evals.report import Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stats import Rate
@@ -511,6 +511,7 @@ async def _ask(
     ]
     scope = f"{batch[0].operator}/{batch[0].case_id}"
     provider.enter(scope)
+    await provider.reserve(1)
     request = judge_request(
         providers.run_id(NAME, scope),
         [item.claim for item in batch],
@@ -545,10 +546,10 @@ async def judge_async(
     return JudgeOutcome(model, verdicts, len(batches), unrecorded)
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The model calls a live pass makes: one judge request for each batch of mutations that the
     code checks let through. The code checks need no model, so this is exact."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     corpus = build_corpus()
     evaluation = evaluate([corpus.base(case) for case in dataset.cases], corpus.context)
     return len(judge_batches(judge_items(evaluation), corpus.context))
@@ -665,7 +666,7 @@ async def _judge_in_pass(
 
 def run(request: "RunRequest") -> Section:
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     corpus = build_corpus()

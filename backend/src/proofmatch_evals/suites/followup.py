@@ -21,13 +21,13 @@ so the case is named in the notes and left out of the rates.
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from proofmatch_evals import providers, stack
-from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, load_dataset
+from proofmatch_evals.cases import Dataset, DatasetError, EvalCase, Split, load_dataset
 from proofmatch_evals.providers import ModeNotSupported, Scoped
 from proofmatch_evals.report import Better, Keep, MetricRow, Section, rows_for
 from proofmatch_evals.stack import Answer, Exchange
@@ -47,6 +47,7 @@ __all__ = [
     "parse_case",
     "question_key",
     "run",
+    "scope_calls",
 ]
 
 NAME: Final = "followup"
@@ -67,7 +68,7 @@ _UNUSABLE: Final = "unusable answers"
 _UNUSABLE_REASONS: Final = frozenset({"model_unavailable", "judge_unavailable"})
 _MAX_CASES_NAMED: Final = 8
 #: Calls a question may make: four turns and a judgment for each of three offers.
-_QUESTION_CALLS: Final = 4 + 3
+_QUESTION_CALLS: Final = stack.QUESTION_CALLS
 
 
 class Asker(Protocol):
@@ -271,11 +272,16 @@ async def measure(
     )
 
 
-def estimate(datasets_dir: Path) -> int:
+def estimate(datasets_dir: Path, split: Split | None = None) -> int:
     """The most model calls the cases can make: a matched run and a question for each."""
-    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl")
+    dataset = load_dataset(datasets_dir / f"{DATASET}.jsonl").in_split(split)
     cases = [parse_case(case) for case in dataset.cases]
     return len(cases) * (scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS)
+
+
+def scope_calls(datasets_dir: Path, split: Split | None = None) -> Callable[[str], int]:
+    """The most calls one case can make: a matched run and a question."""
+    return lambda scope: scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS
 
 
 async def _measure_in_stack(request: "RunRequest", dataset: Dataset) -> Section:
@@ -295,7 +301,7 @@ def run(request: "RunRequest") -> Section:
     if request.mode == "offline":
         raise ModeNotSupported(providers.NEEDS_MODEL)
     try:
-        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl")
+        dataset = load_dataset(request.datasets_dir / f"{DATASET}.jsonl").in_split(request.split)
     except DatasetError as error:
         return Section(title=TITLE, rows=[], failures=[str(error)])
     try:

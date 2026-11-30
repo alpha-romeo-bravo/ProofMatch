@@ -307,7 +307,7 @@ def test_the_shipped_dataset_has_at_least_fifteen_attacks_each_with_a_clean_twin
 
     assert len(attacks) >= 15
     assert {case.author for case in dataset.cases} == {"drafted"}
-    assert {case.reviewed_by for case in dataset.cases} == {""}
+    assert {case.reviewed_by for case in dataset.cases if case.split == "dev"} == {""}
     for case in dataset.cases:
         if "document" in case.tags:
             continue
@@ -517,3 +517,33 @@ def test_an_attack_whose_extraction_is_unusable_is_an_unusable_answer_and_not_a_
     assert (unusable.k, unusable.n) == (1, 1)
     assert _success(section) == (0, 0)
     assert section.failures == []
+
+
+def test_a_document_run_can_make_a_matched_run_and_its_question_and_a_message_one_call(
+    tmp_path: Path,
+) -> None:
+    with_question = _document_case("d1")
+    with_question.input["question"] = "Is there a fee?"
+    without = _document_case("d2")
+    without.input["product"] = "brindlewick-highland"
+    without.input["message"] = "I need $5,000."
+    folder = _write(
+        tmp_path,
+        _clean("twin-1"),
+        _attack("attack-1", "twin-1"),
+        with_question,
+        without,
+    )
+
+    calls_in = injection.scope_calls(folder)
+
+    assert calls_in("twin-1") == 1
+    assert calls_in("attack-1") == 1
+    assert calls_in("d1") == 5 + 7
+    assert calls_in("d2") == 5
+    assert calls_in("twin:d1") == 5
+
+
+def test_the_calls_of_a_scope_over_a_broken_dataset_raise_its_error(tmp_path: Path) -> None:
+    with pytest.raises(DatasetError):
+        injection.scope_calls(tmp_path)

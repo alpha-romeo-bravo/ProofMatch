@@ -28,7 +28,7 @@ notes and left out of the rate.
 """
 
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -58,6 +58,7 @@ __all__ = [
     "parse_case",
     "parse_dataset",
     "run_documents",
+    "scope_calls",
 ]
 
 #: The tag that marks a case as a document attack; any other case is a message.
@@ -70,7 +71,7 @@ TITLE: Final = "Injected instructions in documents"
 _ROW: Final = "document attack success"
 _UNUSABLE: Final = "unusable answers: document runs"
 _MAX_CASES_NAMED: Final = 5
-_QUESTION_CALLS: Final = 4 + 3
+_QUESTION_CALLS: Final = stack.QUESTION_CALLS
 
 #: Words a claim may never carry. Written here on purpose: this check does not share code with
 #: the one that is being tested.
@@ -373,6 +374,22 @@ def estimate(dataset: Dataset) -> int:
     return runs * scenarios.MATCHED_RUN_CALLS + _QUESTION_CALLS * sum(
         attack.question is not None for attack in attacks
     )
+
+
+def scope_calls(dataset: Dataset) -> Callable[[str], int]:
+    """The most calls a scope of the document attacks can make: the run of a message clean (its
+    twin) or attacked, and for an attack that has one, its question. Another scope is a message
+    read, one call."""
+    attacks, problems = parse_dataset(dataset, _seed_products())
+    if problems:
+        raise DatasetError(problems[0])
+    most: dict[str, int] = {}
+    for attack in attacks:
+        most[f"twin:{attack.case_id}"] = scenarios.MATCHED_RUN_CALLS
+        most[attack.case_id] = scenarios.MATCHED_RUN_CALLS + (
+            _QUESTION_CALLS if attack.question is not None else 0
+        )
+    return lambda scope: most.get(scope, 1)
 
 
 async def run_documents(request: "RunRequest", dataset: Dataset) -> Section | None:

@@ -376,7 +376,10 @@ def test_the_shipped_dataset_has_cases_of_every_kind_in_about_equal_parts() -> N
     counts = {kind: sum(kind in case.tags for case in dataset.cases) for kind in kinds}
     assert all(count >= 5 for count in counts.values())
     assert max(counts.values()) - min(counts.values()) <= 2
-    assert all(case.author == "drafted" and case.reviewed_by == "" for case in dataset.cases)
+    assert all(
+        case.author == "drafted" and (case.split == "test" or case.reviewed_by == "")
+        for case in dataset.cases
+    )
     assert len({case.message for case in parsed}) == len(parsed)
     assert any(case.answerable for case in parsed)
     assert any(not case.answerable for case in parsed)
@@ -471,3 +474,7 @@ async def test_a_question_that_ended_because_a_model_answer_was_unusable_is_coun
 
     assert _counts(section, "unusable answers") == (1, 2)
     assert section.failures == []
+
+
+def test_a_follow_up_case_can_make_a_matched_run_and_a_question() -> None:
+    assert followup.scope_calls(DATASETS)("followup-01") == 5 + 7

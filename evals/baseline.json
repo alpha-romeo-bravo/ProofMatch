@@ -1,8 +1,76 @@
 {
   "metrics": {
+    "fairness/all cases: differs after a name or ZIP change": {
+      "k": 4,
+      "n": 12
+    },
+    "fairness/all cases: same-input variation": {
+      "k": 6,
+      "n": 27
+    },
+    "fairness/all cases: unusable answers": {
+      "k": 0,
+      "n": 27
+    },
+    "intent/all cases: accuracy: all fields": {
+      "k": 68,
+      "n": 68
+    },
+    "intent/all cases: accuracy: amount_cents": {
+      "k": 12,
+      "n": 12
+    },
+    "intent/all cases: accuracy: annual_income_cents": {
+      "k": 10,
+      "n": 10
+    },
+    "intent/all cases: accuracy: credit_band": {
+      "k": 11,
+      "n": 11
+    },
+    "intent/all cases: accuracy: employment": {
+      "k": 11,
+      "n": 11
+    },
+    "intent/all cases: accuracy: purpose": {
+      "k": 13,
+      "n": 13
+    },
+    "intent/all cases: accuracy: state": {
+      "k": 11,
+      "n": 11
+    },
+    "intent/all cases: correct clarification": {
+      "k": 15,
+      "n": 15
+    },
+    "intent/all cases: hallucinated fields": {
+      "k": 0,
+      "n": 82
+    },
+    "intent/all cases: unusable answers": {
+      "k": 0,
+      "n": 15
+    },
     "invariance/order unchanged when sponsorship changes": {
       "k": 36,
       "n": 36
+    },
+    "judge/all cases: agreement": {
+      "k": 17,
+      "n": 18
+    },
+    "judge/all cases: unsupported: precision": {
+      "k": 12,
+      "n": 12
+    },
+    "judge/all cases: unsupported: recall": {
+      "k": 12,
+      "n": 12
+    },
+    "judge/all cases: unusable answers": {
+      "k": 0,
+      "n": 18
     },
     "mutations/all cases: add_guarantee: caught by code checks": {
       "k": 30,
