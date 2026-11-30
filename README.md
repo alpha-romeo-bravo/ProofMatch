@@ -21,7 +21,7 @@ pnpm eval labels export --report evals/reports/latest.json --out sheet.csv
 pnpm eval labels import sheet.csv
 ```
 
-The suites are `redaction`, `mutations`, `invariance`, `intent`, `judge`, `injection`, `scenarios`, `followup`, `variants` and `retrieval`. The ones that need a model or the eval database are left out of an offline run unless named.
+The suites are `redaction`, `mutations`, `invariance`, `intent`, `judge`, `injection`, `scenarios`, `followup`, `variants`, `fairness` and `retrieval`. The ones that need a model or the eval database are left out of an offline run unless named.
 
 `pnpm eval:gate` runs the offline suites and compares each metric with `evals/baseline.json`. It fails when a schema check fails, when ranking invariance is below 100 %, or when a metric is worse than its recorded value. A model suite joins the gate once `evals/cassettes/<suite>/` holds a recording; until then the gate prints that it is not gated. `pnpm eval gate --update-baseline` rewrites the baseline and is run by hand only.
 

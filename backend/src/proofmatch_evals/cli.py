@@ -24,6 +24,7 @@ from proofmatch_evals.providers import ModeNotSupported
 from proofmatch_evals.report import Report, Section, write_report
 from proofmatch_evals.stack import StackUnavailable, calls_left_today
 from proofmatch_evals.suites import (
+    fairness,
     followup,
     injection,
     intent,
@@ -123,6 +124,13 @@ SUITES: dict[str, Suite] = {
             needs_model=True,
             needs_database=True,
             estimate=variants.estimate,
+        ),
+        Suite(
+            fairness.NAME,
+            fairness.run,
+            live=True,
+            needs_model=True,
+            estimate=fairness.estimate,
         ),
         Suite(retrieval.NAME, retrieval.run, needs_database=True),
     )
