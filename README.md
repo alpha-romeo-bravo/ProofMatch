@@ -26,6 +26,15 @@ A language model makes loan comparison conversational, but in finance a fluent w
 - **Failure is designed, not hoped away.** Every network call has a timeout and a fallback; slow or failed lenders, an unavailable model, offline and errors each have a calm state with a next step. Starting searches and asking questions are rate limited per session and per address (Redis, with an in-process fallback).
 - **Accessible by default.** A keyboard-only journey, 360 px and 200 % zoom without horizontal scroll, axe in every state, 44 px targets and reduced motion, all asserted in browser tests.
 
+## Security
+
+- Parameterised queries only; no XML parsing, no file uploads and no server-rendered templates of user input. Model and partner text is never rendered as HTML.
+- Every run resource is scoped to the session that owns it; anything else is a 404. Session cookies are `HttpOnly` and `SameSite=Lax` (`Secure` in production).
+- The web proxy forwards only an allow-list of API routes with UUID identifiers, and the API calls out only to configured hosts.
+- A nonce-based Content Security Policy with `frame-ancestors 'none'`, plus `nosniff` and a strict referrer policy.
+- Request bodies are capped at 16 KB, and starting searches or asking questions is rate limited per session and per address.
+- Secrets come only from the environment and are never logged; CI scans the history for secrets, and the database, API and partner service bind to localhost.
+
 ## See it in action
 
 <p align="center">
