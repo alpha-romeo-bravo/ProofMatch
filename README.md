@@ -10,7 +10,11 @@
 > All lenders, products and rates are synthetic. This is not a lender or financial advice.
 
 <p align="center">
-  <img src="docs/images/hero.png" alt="ProofMatch showing ranked, verified loan offers on desktop and phone" width="900">
+  <a href="https://youtu.be/wSZSe-bxvI4" title="Watch the one-minute demo on YouTube">
+    <img src="docs/images/video-thumbnail.png" alt="Watch the one-minute ProofMatch demo on YouTube" width="720">
+  </a>
+  <br>
+  <sub>▶ Watch the one-minute demo</sub>
 </p>
 
 ## Why
@@ -36,6 +40,10 @@ A language model makes loan comparison conversational, but in finance a fluent w
 - Secrets come only from the environment and are never logged; CI scans the history for secrets, and the database, API and partner service bind to localhost.
 
 ## See it in action
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="ProofMatch showing ranked, verified loan offers on desktop and phone" width="900">
+</p>
 
 <p align="center">
   <img src="docs/images/walkthrough.gif" alt="A one-sentence request becomes editable chips, lenders reply, offers are ranked and a statement opens its highlighted source passage" width="760">
