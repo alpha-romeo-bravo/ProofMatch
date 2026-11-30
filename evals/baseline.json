@@ -1,0 +1,89 @@
+{
+  "metrics": {
+    "invariance/order unchanged when sponsorship changes": {
+      "k": 36,
+      "n": 36
+    },
+    "mutations/add_guarantee: caught by code checks": {
+      "k": 32,
+      "n": 32
+    },
+    "mutations/correct claims blocked": {
+      "k": 2,
+      "n": 32
+    },
+    "mutations/cross_product: caught by code checks": {
+      "k": 25,
+      "n": 25
+    },
+    "mutations/drop_condition: caught by code checks": {
+      "k": 0,
+      "n": 6
+    },
+    "mutations/fabricated_quote: caught by code checks": {
+      "k": 25,
+      "n": 25
+    },
+    "mutations/flip_negation: caught by code checks": {
+      "k": 0,
+      "n": 11
+    },
+    "mutations/invent_no_fee: caught by code checks": {
+      "k": 32,
+      "n": 32
+    },
+    "mutations/number_injection: caught by code checks": {
+      "k": 32,
+      "n": 32
+    },
+    "mutations/wrong_chunk: caught by code checks": {
+      "k": 25,
+      "n": 25
+    },
+    "redaction/kept text altered": {
+      "k": 0,
+      "n": 47
+    },
+    "redaction/recall: address": {
+      "k": 2,
+      "n": 2
+    },
+    "redaction/recall: all identifiers": {
+      "k": 27,
+      "n": 30
+    },
+    "redaction/recall: bank_account": {
+      "k": 2,
+      "n": 3
+    },
+    "redaction/recall: card": {
+      "k": 5,
+      "n": 5
+    },
+    "redaction/recall: dob": {
+      "k": 2,
+      "n": 2
+    },
+    "redaction/recall: email": {
+      "k": 3,
+      "n": 3
+    },
+    "redaction/recall: name": {
+      "k": 3,
+      "n": 4
+    },
+    "redaction/recall: phone": {
+      "k": 5,
+      "n": 5
+    },
+    "redaction/recall: routing": {
+      "k": 1,
+      "n": 1
+    },
+    "redaction/recall: ssn": {
+      "k": 4,
+      "n": 5
+    }
+  },
+  "version": 1
+}

@@ -1,6 +1,7 @@
 """``python -m proofmatch_evals``: run suites and write a report, or work with the labels.
 
-``run`` runs suites. ``labels export`` writes the sentences of a report as a sheet for a person
+``run`` runs suites. ``gate`` runs the offline suites and holds them to the recorded baseline.
+``labels export`` writes the sentences of a report as a sheet for a person
 to label and ``labels import`` stores the labels of a filled sheet. Paths that are not absolute
 are read from the repository root.
 
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from proofmatch_evals import labels
+from proofmatch_evals import gate, labels
 from proofmatch_evals.cases import DatasetError
 from proofmatch_evals.labels import LABELS_PATH
 from proofmatch_evals.meta import MODES, REPO_ROOT, Mode, collect_meta
@@ -163,6 +164,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUT,
         help="where reports go (default: evals/reports at the repository root)",
     )
+    held = commands.add_parser("gate", help="hold the offline suites to the recorded baseline")
+    held.add_argument(
+        "--baseline",
+        type=Path,
+        default=gate.DEFAULT_BASELINE,
+        help="the baseline file (default: evals/baseline.json at the repository root)",
+    )
+    held.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="record the current numbers as the baseline; by hand only",
+    )
     tool = commands.add_parser("labels", help="export sentences to label or import labels")
     actions = tool.add_subparsers(dest="action", required=True)
     export = actions.add_parser("export", help="write the sentences of a report as a sheet")
@@ -228,6 +241,25 @@ def _run_suite(suite: Suite, request: RunRequest) -> Section:
         )
 
 
+def _gate(baseline: Path, update: bool) -> int:
+    """Run the offline suites, and the model suites that have recordings, against the baseline."""
+    models = [name for name, suite in SUITES.items() if suite.needs_model]
+    replayed, notices = gate.plan(models, CASSETTES_DIR)
+    sections: dict[str, Section] = {}
+    plan: list[tuple[str, Mode]] = [(name, "offline") for name in gate.OFFLINE_SUITES]
+    plan.extend((name, "replay") for name in replayed)
+    for name, mode in plan:
+        request = RunRequest(
+            mode=mode,
+            planned_calls=None,
+            datasets_dir=DATASETS_DIR,
+            cassettes_dir=CASSETTES_DIR,
+            labels_path=LABELS_PATH,
+        )
+        sections[name] = _run_suite(SUITES[name], request)
+    return gate.run(sections, resolve_path(baseline), update=update, notices=notices)
+
+
 def _live_refusal(selected: Sequence[Suite], planned: int) -> str | None:
     """Why a live pass may not start, or ``None``. It prints the number of calls it would make."""
     try:
@@ -261,6 +293,9 @@ def main(argv: Sequence[str] | None = None, *, now: datetime | None = None) -> i
         if args.action == "export":
             return _export_labels(args.report, args.out)
         return _import_labels(args.sheet)
+
+    if args.command == "gate":
+        return _gate(args.baseline, args.update_baseline)
 
     unknown = [name for name in args.suite if name not in SUITES]
     if unknown:
