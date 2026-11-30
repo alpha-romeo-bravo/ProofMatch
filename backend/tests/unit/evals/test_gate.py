@@ -502,11 +502,27 @@ def test_the_gate_command_rejects_an_unknown_option() -> None:
 def test_the_offline_baseline_holds_for_the_current_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # No recordings are read, so only what needs no model is held to the baseline.
+    # No recordings are read, so only what needs no model is held to its rows of the baseline.
+    monkeypatch.setattr(cli, "CASSETTES_DIR", tmp_path)
+    recorded = ("intent/", "judge/", "fairness/")
+    shipped = json.loads(gate.DEFAULT_BASELINE.read_text(encoding="utf-8"))
+    shipped["metrics"] = {
+        name: row for name, row in shipped["metrics"].items() if not name.startswith(recorded)
+    }
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(shipped), encoding="utf-8")
+
+    assert cli.main(["gate", "--baseline", str(baseline)]) == 0
+    assert "— below" not in capsys.readouterr().out
+
+
+def test_the_gate_fails_when_recordings_the_baseline_holds_are_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(cli, "CASSETTES_DIR", tmp_path)
 
-    assert cli.main(["gate"]) == 0
-    assert "— below" not in capsys.readouterr().out
+    assert cli.main(["gate"]) == 1
+    assert "missing from the run" in capsys.readouterr().out
 
 
 def test_no_metric_is_worse_than_the_baseline_over_the_recorded_split(
