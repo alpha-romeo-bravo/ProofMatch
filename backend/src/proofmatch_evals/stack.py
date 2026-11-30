@@ -84,13 +84,15 @@ from proofmatch_evals.providers import (
     CallBudget,
     MissTracker,
     Scoped,
-    answered_from_recording,
+    answered,
 )
 
 __all__ = [
     "EVAL_DATABASE",
     "INJECTION_DATABASE",
     "PASSAGE_HEADING",
+    "QUESTION_CALLS",
+    "RUN_CALLS",
     "TIMED_OUT",
     "Answer",
     "DailyCallLog",
@@ -113,6 +115,11 @@ __all__ = [
     "prepare_database",
     "read_snapshot",
 ]
+
+#: Calls a run may make: one extraction, one explanation and a judgment for each of three offers.
+RUN_CALLS: Final = 1 + (1 + 3)
+#: Calls a question may make: four turns and a judgment for each of three offers.
+QUESTION_CALLS: Final = 4 + 3
 
 EVAL_DATABASE: Final = "proofmatch_eval"
 #: The database of the document-injection runs. It is dropped and made again for each pass.
@@ -616,6 +623,9 @@ class EvalStack:
         The question goes to the API with ``question_key`` as its Idempotency-Key. It is asked
         only when the run ended with offers.
         """
+        if self.provider is not None:
+            # Before anything is timed: the services cancel a call that waits for the pace.
+            await self.provider.reserve(RUN_CALLS + (QUESTION_CALLS if question is not None else 0))
         started = time.monotonic()
         facts: RunFacts | None = None
         answer: Answer | None = None
@@ -902,6 +912,7 @@ def _wired(
     llm: LLMProvider = (
         guard if budget is None and not provider.fills else Budgeted(guard, budget, provider)
     )
+    provider.attach(budget)
     executor = InProcessRunExecutor(
         RunOrchestrator(
             repository=repository,
@@ -1073,6 +1084,7 @@ class _Metered:
         self._tracker = tracker
         self._guard = guard
         self._budget = budget
+        tracker.attach(budget)
 
     def enter(self, scope: str) -> None:
         self._tracker.enter(scope)
@@ -1080,13 +1092,13 @@ class _Metered:
     def missed(self, scope: str) -> bool:
         return self._tracker.missed(scope)
 
+    async def reserve(self, calls: int = 1) -> None:
+        await self._tracker.reserve(calls)
+
     async def generate(self, request: StructuredRequest) -> StructuredResult:
         # Asked first, so a call the run did not agree to is neither sent nor logged, and a
         # request that has a recording is answered from it without either.
-        found = await answered_from_recording(self._tracker, self._budget, request)
-        if found is not None:
-            return found
-        return await self._guard.generate(request)
+        return await answered(self._tracker, self._budget, request, self._guard)
 
 
 @asynccontextmanager

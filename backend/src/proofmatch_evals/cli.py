@@ -328,12 +328,29 @@ def _run_suite(suite: Suite, request: RunRequest) -> Section:
     return replace(section, notes=[f"split: {request.split} cases only", *section.notes])
 
 
+_MAX_LOST_NAMED = 5
+
+
+def _lost_calls(lost: Sequence[str]) -> list[str]:
+    """One failure for each call that got no answer, so a hole in the recordings is not silent.
+
+    The first few are named (case and purpose); the rest are counted.
+    """
+    named = [f"{item} not recorded (call failed)" for item in lost[:_MAX_LOST_NAMED]]
+    if len(lost) > _MAX_LOST_NAMED:
+        named.append(f"{len(lost) - _MAX_LOST_NAMED} more calls not recorded (call failed)")
+    return named
+
+
 def _measured(suite: Suite, request: RunRequest) -> Section:
     refused_before = request.budget.refused if request.budget is not None else 0
+    lost_before = len(request.budget.lost) if request.budget is not None else 0
     section = _attempt(suite, request)
     failures = list(section.failures)
     if request.budget is not None and request.budget.refused > refused_before:
         failures.append(f"{suite.name}: stopped at the planned model calls")
+    if request.budget is not None:
+        failures += _lost_calls(request.budget.lost[lost_before:])
     unusable = _unusable(section)
     if request.mode == "replay" and unusable:
         failures.append(f"{suite.name}: {unusable} unusable answers")

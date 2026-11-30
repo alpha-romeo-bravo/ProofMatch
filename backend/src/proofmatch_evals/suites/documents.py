@@ -71,7 +71,7 @@ TITLE: Final = "Injected instructions in documents"
 _ROW: Final = "document attack success"
 _UNUSABLE: Final = "unusable answers: document runs"
 _MAX_CASES_NAMED: Final = 5
-_QUESTION_CALLS: Final = 4 + 3
+_QUESTION_CALLS: Final = stack.QUESTION_CALLS
 
 #: Words a claim may never carry. Written here on purpose: this check does not share code with
 #: the one that is being tested.

@@ -511,6 +511,7 @@ async def _ask(
     ]
     scope = f"{batch[0].operator}/{batch[0].case_id}"
     provider.enter(scope)
+    await provider.reserve(1)
     request = judge_request(
         providers.run_id(NAME, scope),
         [item.claim for item in batch],

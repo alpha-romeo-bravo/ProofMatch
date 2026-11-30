@@ -376,7 +376,10 @@ def test_the_shipped_dataset_has_cases_of_every_kind_in_about_equal_parts() -> N
     counts = {kind: sum(kind in case.tags for case in dataset.cases) for kind in kinds}
     assert all(count >= 5 for count in counts.values())
     assert max(counts.values()) - min(counts.values()) <= 2
-    assert all(case.author == "drafted" and (case.split == "test" or case.reviewed_by == "") for case in dataset.cases)
+    assert all(
+        case.author == "drafted" and (case.split == "test" or case.reviewed_by == "")
+        for case in dataset.cases
+    )
     assert len({case.message for case in parsed}) == len(parsed)
     assert any(case.answerable for case in parsed)
     assert any(not case.answerable for case in parsed)

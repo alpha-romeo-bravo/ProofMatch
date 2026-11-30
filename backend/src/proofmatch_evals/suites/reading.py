@@ -37,6 +37,7 @@ async def read_messages_async(
     readings: dict[str, Reading] = {}
     for case_id, text in messages:
         provider.enter(case_id)
+        await provider.reserve(1)
         outcome = await extractor.read(providers.run_id(suite, case_id), redact(text).text)
         if isinstance(outcome, Extraction):
             draft = outcome.draft

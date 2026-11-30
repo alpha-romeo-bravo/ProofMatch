@@ -73,11 +73,9 @@ _ANSWER_FIELDS: Final = frozenset(
         "current_debt_apr",
     }
 )
-#: Calls a run may make: one extraction, one explanation and a judgment for each of three offers.
-_EXTRACT_CALLS: Final = 1
-_MATCH_CALLS: Final = 1 + 3
-#: The calls a run that finds offers may make.
-MATCHED_RUN_CALLS: Final = _EXTRACT_CALLS + _MATCH_CALLS
+#: The calls a run that finds offers may make: one extraction, one explanation and a judgment
+#: for each of three offers.
+MATCHED_RUN_CALLS: Final = stack.RUN_CALLS
 
 
 class Runner(Protocol):

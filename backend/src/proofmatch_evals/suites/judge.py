@@ -153,6 +153,7 @@ async def _ask(
     passage_ids = list(dict.fromkeys(cid for item in batch for cid in item.passage_ids))
     passages = [JudgePassage(cid, corpus.context.chunks[cid].content) for cid in passage_ids]
     provider.enter(batch[0].case_id)
+    await provider.reserve(1)
     request = judge_request(
         providers.run_id(NAME, batch[0].case_id),
         [item.claim for item in batch],

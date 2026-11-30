@@ -249,6 +249,8 @@ async def measure(
     for item in parsed:
         provider.enter(item.case_id)
         log.clear()
+        # The run, then the naive call and its judgments, which wait for the pace on their own.
+        await provider.reserve(scenarios.MATCHED_RUN_CALLS + _NAIVE_CALLS + _JUDGE_CALLS)
         exchange = await harness.exchange(item.message, item.answers)
         entry = _Case(
             item.case_id,

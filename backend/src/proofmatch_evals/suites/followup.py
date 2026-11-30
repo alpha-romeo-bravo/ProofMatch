@@ -68,7 +68,7 @@ _UNUSABLE: Final = "unusable answers"
 _UNUSABLE_REASONS: Final = frozenset({"model_unavailable", "judge_unavailable"})
 _MAX_CASES_NAMED: Final = 8
 #: Calls a question may make: four turns and a judgment for each of three offers.
-_QUESTION_CALLS: Final = 4 + 3
+_QUESTION_CALLS: Final = stack.QUESTION_CALLS
 
 
 class Asker(Protocol):

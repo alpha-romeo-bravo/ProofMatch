@@ -7,7 +7,12 @@ recording that is damaged counts as a miss too.
 
 A live run draws every call from one ``CallBudget``: the call after the last one it agreed to
 is refused before it reaches the service. The same budget holds the run's ``CallPace``, so the
-calls of every provider of the run stay within the allowance of calls a minute.
+calls of every provider of the run stay within the allowance of calls a minute. The services
+cancel a call that takes longer than their own timeout, and that includes a wait for the pace, so
+the wait must come first: ``reserve`` waits, outside any such timeout, until the window has room
+for all the calls a unit of work (a case, a message, a batch) may make, and the wait inside
+``admit`` is then only a safety net. A call that is refused, fails or is cancelled is not
+recorded; the budget notes it in ``lost``, so a run that ends with a hole can say so.
 
 A fill run is a live run that asks the recordings first. A request that has a recording is
 answered from it: no call, no budget, no pace and no spend. Only a request without one goes to
@@ -50,6 +55,7 @@ __all__ = [
     "ModeNotSupported",
     "ModelIds",
     "Scoped",
+    "answered",
     "answered_from_recording",
     "build",
     "model_ids",
@@ -113,6 +119,25 @@ class CallPace:
                 return
             await self._sleep(self._sent[0] + _WINDOW_S - now)
 
+    async def reserve(self, calls: int) -> None:
+        """Wait until the window has room for ``calls`` more calls, without taking the room.
+
+        More calls than the allowance are asked for the whole allowance. The calls that follow
+        are noted by ``wait`` one at a time and, with nothing else drawing on the pace, never
+        have to wait.
+        """
+        room = min(max(calls, 0), self.per_minute)
+        while True:
+            now = self._clock()
+            while self._sent and now - self._sent[0] >= _WINDOW_S:
+                self._sent.popleft()
+            if self.per_minute - len(self._sent) >= room:
+                return
+            # The call that has to leave the window for there to be room is the one at this
+            # position; the window is oldest first.
+            leaving = self._sent[len(self._sent) + room - self.per_minute - 1]
+            await self._sleep(leaving + _WINDOW_S - now)
+
 
 class CallBudget:
     """The model calls a live run may make, shared by every provider of the run.
@@ -132,6 +157,10 @@ class CallBudget:
         #: By scope, the requests of a fill run that had a recording and that had none.
         self.recorded: Counter[str] = Counter()
         self.unrecorded: Counter[str] = Counter()
+        #: The calls that were not refused by this budget but never got an answer, each as
+        #: ``scope: purpose``. A call like that leaves no recording, and the service it was
+        #: made for treats it as a fallback, so nothing else shows it.
+        self.lost: list[str] = []
 
     @property
     def exhausted(self) -> bool:
@@ -148,6 +177,16 @@ class CallBudget:
         self.take()
         if self.pace is not None:
             await self.pace.wait()
+
+    async def reserve(self, calls: int) -> None:
+        """Wait, before a unit of work that may make ``calls`` calls starts, until the pace has
+        room for all of them. Nothing is taken from the budget."""
+        if self.pace is not None:
+            await self.pace.reserve(calls)
+
+    def note_lost(self, scope: str, purpose: LLMPurpose) -> None:
+        """Note a call of ``purpose`` made in ``scope`` that failed or was cancelled."""
+        self.lost.append(f"{scope}: {purpose}" if scope else str(purpose))
 
     def note(self, scope: str, *, recorded: bool) -> None:
         """Note that a request made in ``scope`` had a recording, or had none."""
@@ -186,10 +225,7 @@ class Budgeted:
         self._tracker = tracker
 
     async def generate(self, request: StructuredRequest) -> StructuredResult:
-        found = await answered_from_recording(self._tracker, self._budget, request)
-        if found is not None:
-            return found
-        return await self._inner.generate(request)
+        return await answered(self._tracker, self._budget, request, self._inner)
 
 
 class LiveProvider(LLMProvider, Protocol):
@@ -204,6 +240,10 @@ class Scoped(LLMProvider, Protocol):
     def enter(self, scope: str) -> None: ...
 
     def missed(self, scope: str) -> bool: ...
+
+    async def reserve(self, calls: int = 1) -> None:
+        """Wait, outside any timeout, until the pace has room for ``calls`` calls."""
+        ...
 
 
 class MissTracker:
@@ -222,6 +262,7 @@ class MissTracker:
         self._misses_on = misses_on
         self._recordings = recordings
         self._scope = ""
+        self._budget: CallBudget | None = None
         self.misses: list[Miss] = []
 
     @property
@@ -236,6 +277,14 @@ class MissTracker:
     def enter(self, scope: str) -> None:
         """Name what the next requests are for, so a miss says which case it belongs to."""
         self._scope = scope
+
+    def attach(self, budget: CallBudget | None) -> None:
+        """Let ``reserve`` wait on the pace of ``budget``."""
+        self._budget = budget
+
+    async def reserve(self, calls: int = 1) -> None:
+        if self._budget is not None:
+            await self._budget.reserve(calls)
 
     async def recorded(self, request: StructuredRequest) -> StructuredResult | None:
         """The recorded answer to ``request``; ``None`` when there is none, when the file is
@@ -280,6 +329,32 @@ async def answered_from_recording(
     if budget is not None:
         await budget.admit()
     return None
+
+
+async def answered(
+    tracker: MissTracker | None,
+    budget: CallBudget | None,
+    request: StructuredRequest,
+    inner: LLMProvider,
+) -> StructuredResult:
+    """The answer to ``request``: from a recording when ``tracker`` fills and holds one, else
+    from ``inner`` once ``budget`` agrees to the call.
+
+    A call the budget agreed to that then fails, or is cancelled (by a timeout of the service
+    that made it, even while it waited for the pace), is noted in ``budget.lost``. A call the
+    budget refused is not: the budget already says so.
+    """
+    try:
+        found = await answered_from_recording(tracker, budget, request)
+        if found is not None:
+            return found
+        return await inner.generate(request)
+    except CallBudgetReached:
+        raise
+    except (LLMError, asyncio.CancelledError):
+        if budget is not None:
+            budget.note_lost("" if tracker is None else tracker.scope, request.purpose)
+        raise
 
 
 def _gemini(settings: Settings) -> LiveProvider:
