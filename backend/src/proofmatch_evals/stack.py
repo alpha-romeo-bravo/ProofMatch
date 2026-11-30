@@ -125,6 +125,15 @@ _ALEMBIC_INI: Final = Path(__file__).resolve().parents[2] / "alembic.ini"
 _CONNECT_TIMEOUT_S: Final = 5
 _POLL_S: Final = 0.1
 _SHUTDOWN_GRACE_S: Final = 2.0
+
+#: The evals send every case through the API from one address, in a burst, so the request
+#: limits are lifted: they guard the public service, not what an eval measures.
+_NO_RATE_LIMITS: Final = {
+    "run_rate_per_session": 1_000_000,
+    "run_rate_per_ip": 1_000_000,
+    "question_rate_per_session": 1_000_000,
+    "question_rate_per_ip": 1_000_000,
+}
 _LIVE_WAIT_S: Final = 120.0
 _REPLAY_WAIT_S: Final = 30.0
 _TERMINAL: Final = frozenset({"COMPLETED", "COMPLETED_DEGRADED", "FAILED", "CANCELLED"})
@@ -962,7 +971,7 @@ async def open(
         database_url(base.database_url, database)
         await _drop_database(base.database_url, database)
     url = await prepare_database(base.database_url, database)
-    settings = base.model_copy(update={"database_url": url})
+    settings = base.model_copy(update={"database_url": url, **_NO_RATE_LIMITS})
     engine = create_engine(settings)
     log_name = log_database(mode, database, log_in)
     log_engine: AsyncEngine | None = None

@@ -313,6 +313,44 @@ test.describe("message length", () => {
   });
 });
 
+test.describe("request limits", () => {
+  test("a refused search says how long to wait and sends the same message again later", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await page.route("**/api/runs", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      calls += 1;
+      if (calls > 1) return route.continue();
+      return route.fulfill({
+        status: 429,
+        contentType: "application/problem+json",
+        headers: { "retry-after": "12" },
+        body: JSON.stringify({
+          type: "about:blank",
+          title: "Server words that must not show",
+          status: 429,
+          code: "rate_limited",
+          request_id: "req-limited-1",
+          retryable: true,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    await askBox(page).fill(MESSAGE);
+    await findOffers(page).click();
+
+    const notice = page.getByRole("alert").filter({ hasText: "going a bit fast" });
+    await expect(notice).toHaveText(/You're going a bit fast\. Try again in 12 seconds\./);
+    await expect(page.getByText("Server words that must not show")).toHaveCount(0);
+    await expect(askBox(page)).toHaveValue(MESSAGE);
+
+    await findOffers(page).click();
+    await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/);
+  });
+});
+
 test.describe("claims and their sources", () => {
   test("every explained offer shows a rationale, terms and eight checked facts", async ({
     page,

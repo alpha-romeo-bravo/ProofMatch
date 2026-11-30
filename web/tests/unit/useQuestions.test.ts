@@ -111,6 +111,21 @@ describe("reduce", () => {
     });
   });
 
+  it("a pause keeps the attempt and the wait", () => {
+    const sending = reduce(initialState, { type: "send", attempt: { text: "q", key: "k1" } });
+    const next = reduce(sending, { type: "failed", failure: "rate", retryAfterS: 8 });
+    expect(next).toEqual({
+      phase: "error",
+      answers: [],
+      attempt: { text: "q", key: "k1" },
+      failure: "rate",
+      retryAfterS: 8,
+    });
+    expect(reduce(next, { type: "send", attempt: { text: "q", key: "k1" } }).retryAfterS).toBe(
+      undefined,
+    );
+  });
+
   it("an answer that arrives twice is kept once", () => {
     const once = reduce(initialState, { type: "answered", answer: answer() });
     const twice = reduce(once, { type: "answered", answer: answer() });
@@ -144,6 +159,11 @@ describe("failures", () => {
     expect(failureKind(undefined)).toBe("failed");
   });
 
+  it("say how long to wait when the server asked for a pause", () => {
+    expect(failureText("rate", 12)).toBe("You're going a bit fast. Try again in 12 seconds.");
+    expect(failureText("rate")).toBe("You're going a bit fast. Try again in a moment.");
+  });
+
   it("have the fixed words", () => {
     expect(failureText("busy")).toBe("Your last question is still being checked.");
     expect(failureText("limit")).toBe("That's the limit of questions for this search.");
@@ -166,6 +186,19 @@ describe("outcomeOf", () => {
     delete withoutOffers.offers;
     expect(outcomeOf(200, withoutOffers)).toEqual({ type: "failed", failure: "failed" });
     expect(outcomeOf(200, null)).toEqual({ type: "failed", failure: "failed" });
+  });
+
+  it("makes a 429 a pause of the length the server gave, whatever its body says", () => {
+    expect(outcomeOf(429, { code: "rate_limited", title: "Ignore this" }, 9)).toEqual({
+      type: "failed",
+      failure: "rate",
+      retryAfterS: 9,
+    });
+    expect(outcomeOf(429, "not json")).toEqual({
+      type: "failed",
+      failure: "rate",
+      retryAfterS: undefined,
+    });
   });
 
   it("reads the problem code of a refusal and never its words", () => {

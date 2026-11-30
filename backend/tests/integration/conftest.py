@@ -126,6 +126,24 @@ async def db_session(migrated_engine: AsyncEngine) -> AsyncIterator[AsyncSession
 
 
 @pytest.fixture
+def make_settings(make_settings: Callable[..., Settings]) -> Callable[..., Settings]:
+    """Settings whose request limits are out of the way: these tests send many requests from one
+    session and one address. A test that is about the limits passes its own."""
+
+    def build(**overrides: Any) -> Settings:
+        values: dict[str, Any] = {
+            "run_rate_per_session": 1_000_000,
+            "run_rate_per_ip": 1_000_000,
+            "question_rate_per_session": 1_000_000,
+            "question_rate_per_ip": 1_000_000,
+        }
+        values.update(overrides)
+        return make_settings(**values)
+
+    return build
+
+
+@pytest.fixture
 async def build_stack(
     make_settings: Callable[..., Settings], migrated_engine: AsyncEngine, db_session: AsyncSession
 ) -> AsyncIterator[Callable[..., Awaitable[Stack]]]:

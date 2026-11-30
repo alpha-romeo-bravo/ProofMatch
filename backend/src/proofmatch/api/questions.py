@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict
 
 from proofmatch.api.errors import AppError, ProblemDetails
+from proofmatch.api.rate_limits import LimitQuestions
 from proofmatch.api.runs import PROBLEMS
 from proofmatch.api.session import CurrentSession, session_hash
 from proofmatch.application.ports import (
@@ -104,6 +105,7 @@ def build_questions_router() -> APIRouter:
     @router.post(
         "/runs/{run_id}/questions",
         response_model=QuestionAnswer,
+        dependencies=[LimitQuestions],
         responses={
             400: PROBLEMS[400],
             404: PROBLEMS[404],
@@ -116,6 +118,7 @@ def build_questions_router() -> APIRouter:
             },
             413: PROBLEMS[413],
             422: PROBLEMS[422],
+            429: PROBLEMS[429],
         },
     )
     async def ask_question(

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from proofmatch.api.errors import AppError
+from proofmatch.api.rate_limits import LimitRuns
 from proofmatch.api.runs import (
     MAX_RATE_PCT,
     PROBLEMS,
@@ -107,6 +108,7 @@ def build_answers_router() -> APIRouter:
         "/runs/{run_id}/answers",
         status_code=202,
         response_model=CreateRunResponse,
+        dependencies=[LimitRuns],
         responses={
             200: {"model": CreateRunResponse, "description": "Replay of an earlier request"},
             400: PROBLEMS[400],
@@ -114,6 +116,7 @@ def build_answers_router() -> APIRouter:
             409: PROBLEMS[409],
             413: PROBLEMS[413],
             422: PROBLEMS[422],
+            429: PROBLEMS[429],
         },
     )
     async def answer_run(

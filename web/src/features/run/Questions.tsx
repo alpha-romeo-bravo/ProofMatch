@@ -5,12 +5,13 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { CreateRunResponse, InputQuestion, ProblemDetails } from "@/lib/api/types";
+import { rateLimitText, retryAfterSeconds } from "@/lib/rateLimit";
 import { buildAnswers, fieldsWithProblems, type AnswerProblem } from "./answers";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
 type FieldProblem = AnswerProblem | "refused";
-type Failure = "moved" | "failed";
+type Failure = "moved" | "rate" | "failed";
 
 function isFreeState(question: InputQuestion): boolean {
   return question.kind === "state" && question.choices.length === 0;
@@ -98,6 +99,7 @@ export function Questions({
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [problems, setProblems] = useState<Record<string, FieldProblem>>({});
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [waitS, setWaitS] = useState<number | undefined>(undefined);
   // The questions these answers were sent for: the form stays disabled until new ones arrive.
   const [sentFor, setSentFor] = useState<readonly InputQuestion[] | null>(null);
   const [sending, setSending] = useState(false);
@@ -160,6 +162,9 @@ export function Questions({
       if (response.status < 500) attempt.current = null;
       if (response.status === 409) {
         setFailure("moved");
+      } else if (response.status === 429) {
+        setWaitS(retryAfterSeconds(response.headers));
+        setFailure("rate");
       } else if (response.status === 422) {
         const refused = fieldsWithProblems((await readProblem(response))?.errors).filter((field) =>
           questions.some((question) => question.field === field),
@@ -271,6 +276,11 @@ export function Questions({
             </Button>
           </div>
         </div>
+      ) : null}
+      {failure === "rate" ? (
+        <p role="alert" className="rounded-control bg-danger-tint px-4 py-3 text-sm text-danger">
+          {rateLimitText(waitS)}
+        </p>
       ) : null}
       {failure === "failed" ? (
         <p role="alert" className="rounded-control bg-danger-tint px-4 py-3 text-sm text-danger">

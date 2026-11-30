@@ -20,8 +20,10 @@ from proofmatch.adapters.events.inprocess_bus import InProcessEventBus
 from proofmatch.adapters.executor.inprocess import InProcessRunExecutor
 from proofmatch.adapters.llm import GeminiProvider, build_provider
 from proofmatch.adapters.partners.gateway import HttpPartnerGateway
+from proofmatch.adapters.rate_limits import FallbackRateLimiter, RedisRateLimiter
 from proofmatch.adapters.redis_client import RedisProbe, create_redis
 from proofmatch.api.app import create_app
+from proofmatch.api.rate_limits import rate_rules
 from proofmatch.application.explaining import Explainer
 from proofmatch.application.extraction import Extractor
 from proofmatch.application.followup import FollowUpAgent
@@ -30,6 +32,7 @@ from proofmatch.application.matching import MatchingPipeline
 from proofmatch.application.orchestrator import RunOrchestrator
 from proofmatch.application.ports import EmbedderUnavailable
 from proofmatch.application.questions import QuestionService
+from proofmatch.application.rate_limits import InProcessRateLimiter
 from proofmatch.application.readiness import NamedProbe
 from proofmatch.application.retrieval import Retriever
 from proofmatch.application.spend import SpendGuard
@@ -78,6 +81,10 @@ _executor = InProcessRunExecutor(
         instance_id=_settings.instance_id,
     )
 )
+_rate_rules = rate_rules(_settings)
+_rate_limiter = FallbackRateLimiter(
+    RedisRateLimiter(_redis, _rate_rules), InProcessRateLimiter(_rate_rules)
+)
 _sweeper = Sweeper(
     repository=_repository, bus=_bus, clock=_clock, interval_s=_settings.sweep_interval_s
 )
@@ -116,6 +123,7 @@ app = create_app(
         NamedProbe(name="embedder", probe=_embedder, critical=False),
     ],
     lifespan=_lifespan,
+    rate_limiter=_rate_limiter,
 )
 app.state.run_repository = _repository
 app.state.run_executor = _executor

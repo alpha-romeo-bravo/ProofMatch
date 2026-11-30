@@ -2155,6 +2155,16 @@
               }
             },
             "description": "Invalid message or reused Idempotency-Key"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Too many requests; wait the number of seconds in Retry-After"
           }
         },
         "summary": "Create Run",
@@ -2328,6 +2338,16 @@
               }
             },
             "description": "Invalid message or reused Idempotency-Key"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Too many requests; wait the number of seconds in Retry-After"
           }
         },
         "summary": "Answer Run",
@@ -2766,6 +2786,16 @@
               }
             },
             "description": "Invalid message or reused Idempotency-Key"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Too many requests; wait the number of seconds in Retry-After"
           }
         },
         "summary": "Ask Question",

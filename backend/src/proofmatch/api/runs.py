@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from proofmatch.api.errors import AppError, ProblemDetails
+from proofmatch.api.rate_limits import RATE_LIMITED, LimitRuns
 from proofmatch.api.session import CurrentSession, session_hash
 from proofmatch.application.events import DecimalStr, RunEvent
 from proofmatch.application.ports import (
@@ -159,6 +160,7 @@ PROBLEMS: dict[int | str, dict[str, object]] = {
     409: {"model": ProblemDetails, "description": "Run already finished or busy"},
     413: {"model": ProblemDetails, "description": "Request body too large"},
     422: {"model": ProblemDetails, "description": "Invalid message or reused Idempotency-Key"},
+    429: RATE_LIMITED[429],
 }
 
 
@@ -169,11 +171,13 @@ def build_runs_router() -> APIRouter:
         "/runs",
         status_code=202,
         response_model=CreateRunResponse,
+        dependencies=[LimitRuns],
         responses={
             200: {"model": CreateRunResponse, "description": "Replay of an earlier request"},
             400: PROBLEMS[400],
             413: PROBLEMS[413],
             422: PROBLEMS[422],
+            429: PROBLEMS[429],
         },
     )
     async def create_run(

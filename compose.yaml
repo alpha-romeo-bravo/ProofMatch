@@ -22,9 +22,17 @@ x-no-model-key: &no-model-key
   GEMINI_API_KEY: ""
   PROOFMATCH_LLM_PROVIDER: fake
 
+# Request limits per window. Left empty they are unset, so the defaults apply.
+x-rate-limits: &rate-limits
+  RUN_RATE_PER_SESSION: "${RUN_RATE_PER_SESSION:-}"
+  RUN_RATE_PER_IP: "${RUN_RATE_PER_IP:-}"
+  QUESTION_RATE_PER_SESSION: "${QUESTION_RATE_PER_SESSION:-}"
+  QUESTION_RATE_PER_IP: "${QUESTION_RATE_PER_IP:-}"
+
 x-api-env: &api-env
   env_file: .env
-  environment: *service-environment
+  environment:
+    <<: [*service-environment, *rate-limits]
 
 x-keyless-env: &keyless-env
   env_file: .env

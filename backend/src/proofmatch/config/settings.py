@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import AliasChoices, Field, SecretStr, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE_VARIABLE = "PROOFMATCH_ENV_FILE"
@@ -105,6 +105,48 @@ class Settings(BaseSettings):
     embedder_cache_dir: Path | None = Field(
         default=None, validation_alias=AliasChoices("FASTEMBED_CACHE_PATH", "embedder_cache_dir")
     )
+
+    #: Seconds in the window each rate limit counts over.
+    rate_window_s: int = Field(default=60, ge=1)
+    #: Most runs one session may start per window (a run is started by a message or by answers).
+    #: Unset means the default for the model in use: halved when it is the live service.
+    run_rate_per_session: int | None = Field(default=None, ge=1)
+    #: Most runs one client address may start per window. Unset means the default.
+    run_rate_per_ip: int | None = Field(default=None, ge=1)
+    #: Most questions one session may ask per window. Unset means the default.
+    question_rate_per_session: int | None = Field(default=None, ge=1)
+    #: Most questions one client address may ask per window. Unset means the default.
+    question_rate_per_ip: int | None = Field(default=None, ge=1)
+
+    @field_validator(
+        "run_rate_per_session",
+        "run_rate_per_ip",
+        "question_rate_per_session",
+        "question_rate_per_ip",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_not_set(cls, value: object) -> object:
+        """A variable passed through as an empty string (as Compose does for an unset
+        one) means the default."""
+        return None if isinstance(value, str) and value.strip() == "" else value
+
+    def rate_limits(self) -> dict[str, int]:
+        """The most requests per window for each rate-limit scope.
+
+        A figure that is set is used as it is. One that is not set takes its default, and the
+        live model service halves the defaults because each of its calls costs something.
+        """
+        divisor = 2 if self.llm_provider == "gemini" else 1
+        return {
+            scope: given if given is not None else max(1, base // divisor)
+            for scope, given, base in (
+                ("run.session", self.run_rate_per_session, 10),
+                ("run.ip", self.run_rate_per_ip, 30),
+                ("question.session", self.question_rate_per_session, 20),
+                ("question.ip", self.question_rate_per_ip, 60),
+            )
+        }
 
     @model_validator(mode="after")
     def _deadline_covers_one_timeout(self) -> "Settings":
