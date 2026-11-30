@@ -10,7 +10,7 @@
 > All lenders, products and rates are synthetic. This is not a lender or financial advice.
 
 <p align="center">
-  <img src="docs/images/walkthrough.gif" alt="A request becomes editable chips, lenders reply, offers are ranked and a statement opens its highlighted source passage" width="760">
+  <img src="docs/images/hero.png" alt="ProofMatch showing ranked, verified loan offers on desktop and phone" width="900">
 </p>
 
 ## Why
@@ -26,17 +26,17 @@ A language model makes loan comparison conversational, but in finance a fluent w
 - **Failure is designed, not hoped away.** Every network call has a timeout and a fallback; slow or failed lenders, an unavailable model, offline and errors each have a calm state with a next step. Starting searches and asking questions are rate limited per session and per address (Redis, with an in-process fallback).
 - **Accessible by default.** A keyboard-only journey, 360 px and 200 % zoom without horizontal scroll, axe in every state, 44 px targets and reduced motion, all asserted in browser tests.
 
-## Screenshots
+## See it in action
 
-| Ranked, explained offers | Proof for a claim | Phone width |
-|---|---|---|
-| <img src="docs/images/results-1280.png" alt="Ranked offers with editable request chips, lender progress and verified explanations" width="320"> | <img src="docs/images/sheet-1280.png" alt="Proof sheet with the supporting passage highlighted and how it was checked" width="320"> | <img src="docs/images/results-360.png" alt="The results at 360 px" width="140"> |
+<p align="center">
+  <img src="docs/images/walkthrough.gif" alt="A one-sentence request becomes editable chips, lenders reply, offers are ranked and a statement opens its highlighted source passage" width="760">
+</p>
 
-| Degraded service | No match |
-|---|---|
-| <img src="docs/images/degraded-1280.png" alt="Banner naming what is reduced when a lender or the model is unavailable" width="320"> | <img src="docs/images/no-match-1280.png" alt="No-match state with reasons and one-tap edits" width="320"> |
+<p align="center">
+  <img src="docs/images/states.png" alt="Three states: proof for a claim, an honest degraded banner, and a no-match page with one-tap edits" width="100%">
+</p>
 
-<sub>Captured by the browser tests against the Compose stack, with the deterministic fake model.</sub>
+<p align="center"><sub>Captured from the running app with the deterministic fake model. All lenders are synthetic.</sub></p>
 
 ## Architecture
 
@@ -66,7 +66,7 @@ sequenceDiagram
   A->>M: extract intent (structured output)
   A-->>P: editable chips and only the missing questions
   A->>L: quotes in parallel, within a deadline
-  L-->>A: offers; slow or failed lenders are reported
+  L-->>A: offers, with slow or failed lenders reported
   A->>A: eligibility, loan maths, deterministic ranking
   A->>M: draft explanations that cite passages
   A->>A: code checks, then a judge on meaning
