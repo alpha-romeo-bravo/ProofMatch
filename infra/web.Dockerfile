@@ -1,7 +1,7 @@
 # Build from the repository root: docker build -f infra/web.Dockerfile .
 # The root holds the workspace lockfile.
 
-FROM node:24.22.3-slim AS build
+FROM node:24.23.0-slim AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm install --global pnpm@12.23.0
 WORKDIR /repo
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY web ./web
 RUN pnpm --dir web build
 
-FROM node:24.22.3-slim
+FROM node:24.23.0-slim
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \
